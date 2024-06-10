@@ -2,10 +2,12 @@ Protocol - Satellite Image Preprocessor
 
 Author: Tomáš Nágel 2DAV nagel6
 
+
+
 Submitted files:
 
 data/xView_train_sample_cropped.geojson
-The geojson file containing all required information about the image sample like coordinates of each class in the image etc.
+The geojson file containing all required geospatial data for the images.
 
 data/image_samples/295.tif
 The image sample used in the pipeline for testing purposes.
@@ -29,16 +31,47 @@ requirements.txt
 File with all requirements for this preprocessor
 
 satellite_images_preprocessing.ipynb
-This Jupyter Notebook is for prototyping purposes only and does not represent the current state of the project.
+This Jupyter Notebook is for EDA and prototyping purposes only and does not represent the current state of the preprocessor.
 
 
 
 
-How to run the preprocessor
+Main functions of the preprocessor:
+
+The satellite image preprocessor handles various stages of data preparation for satellite imagery, 
+including loading datasets, cleaning data, extracting bounding boxes (from the geospatial data), categorizing objects, applying augmentations, 
+and preparing data for machine learning tasks.
+
+Image Augmentations: 
+
+It uses torchvision.transforms and custom augmentations to define a series of image augmentations.
+This also applies to geospatial data which means it updates the positions/coordinates of each class in the geojson file.
+
+transforms.Resize: Resizes images.
+transforms.RandomHorizontalFlip: Random horizontal flip.
+transforms.RandomVerticalFlip: Random vertical flip.
+transforms.ColorJitter: Color jitter for brightness, contrast, saturation, and hue.
+transforms.RandomRotation: Random rotation within a specified degree range.
+RandomResizedCropFunctional: Custom random resized crop.
+RandomAffineFunctional: Custom random affine transformation.
+transforms.RandomGrayscale: Converts images to grayscale with a certain probability.
+transforms.GaussianBlur: Applies Gaussian blur with specified kernel size and sigma.
+
+The normalization has been omitted for visualization purposes.
+
+Visualizations:
+
+Preprocessor using the dashboard has options to visualize: 
+
+image sample with/without classes
+comparison of original and processed images with/without updated geospatial data ()
+map of the images
+
+
+How to run the preprocessor/pipeline
 
 1. Ensure python is installed (version 3.6 or above)
 2. Install required Python packages by running: pip install -r requirements.txt
-
 3. Now there are two ways to use the preprocessor: 
 
 3.1 Run it directly in CLI by providing all the required arguments.
@@ -80,3 +113,4 @@ http://xviewdataset.org
 https://www.tensorflow.org
 https://pytorch.org
 https://dash.plotly.com
+https://chatgpt.com (For formatting and generating comments)
