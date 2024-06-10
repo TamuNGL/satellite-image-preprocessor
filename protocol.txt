@@ -28,6 +28,10 @@ The main execution script that integrates all functionalities and runs the pipel
 requirements.txt
 File with all requirements for this preprocessor
 
+satellite_images_preprocessing.ipynb
+This Jupyter Notebook is for prototyping purposes only and does not represent the current state of the project.
+
+
 
 
 How to run the preprocessor
