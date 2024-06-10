@@ -1,0 +1,78 @@
+Protocol - Satellite Image Preprocessor
+
+Author: Tomáš Nágel 2DAV nagel6
+
+Submitted files:
+
+data/xView_train_sample_cropped.geojson
+The geojson file containing all required information about the image sample like coordinates of each class in the image etc.
+
+data/image_samples/295.tif
+The image sample used in the pipeline for testing purposes.
+
+constants.py
+Contains constant values and configurations used across the project.
+
+preprocessor.py
+The preprocessor is the main tool used in the pipeline.
+
+dashboard.py
+Dashboard serves as a controller for the pipeline and for visualizing the data.
+
+image_augmentation.py
+Script for performing image augmentation techniques to enhance dataset diversity.
+
+main.py
+The main execution script that integrates all functionalities and runs the pipeline.
+
+requirements.txt
+File with all requirements for this preprocessor
+
+
+
+How to run the preprocessor
+
+1. Ensure python is installed (version 3.6 or above)
+2. Install required Python packages by running: pip install -r requirements.txt
+
+3. Now there are two ways to use the preprocessor: 
+
+3.1 Run it directly in CLI by providing all the required arguments.
+
+All arguments:
+"--geojson_path", type=str, required=True, help="Path to the geojson file used as an input"
+"--image_dir", type=str, required=True, help="Directory containing images used as an input"
+"--crop_image_dir", type=str, required=False, help="Directory to save cropped images, required if cropping is enabled"
+"--save_dir", type=str, required=False, help="Directory to save augmented images"
+"--image_size", type=int, default=500, help="Size to which images are resized in augmentation and creation of DataLoader (batches)"
+"--crop_size", type=int, default=500, help="Size of the cropped images"
+"--batch_size", type=int, default=16, help="Batch size for DataLoader"
+"--sample_image_id", type=str, required=False, help="ID of the sample image to visualize"
+"--enable_cropping", action='store_true', help="Enable cropping of images"
+"--visualize_image_sample", action='store_true', help="Enable visualization of a sample image"
+"--visualize_augmentations", action='store_true', help="Enable visualization of examples of augmentations"
+"--num_augmented_visualizations", type=int, default=5, help="Number of augmented images to visualize"
+"--save_augmented", action='store_true', help="Save augmented images"
+"--num_augmented_images", type=int, default=5, help="Number of augmented images to save"
+
+Examples:
+
+Creating a batch of preprocessed images (tensors) with size 50 for CNN.
+python main.py --geojson_path data/xView_train_sample.geojson --image_dir data/image_samples --image_size 500 --batch_size 50
+
+Cropping images in data/image_samples to 500x500 (if possible) and saving it to data/cropped_images (The geojson is also updated and saved as xView_train_sample_cropped.geojson)
+python main.py --geojson_path data/xView_train_sample.geojson --image_dir data/image_samples --image_size 500 --enable_cropping --crop_image_dir data/cropped_images
+
+Processing 50 images and saving them to data/augmented images (The geojson is also updated with the new coordinates of classes and saved as xView_train_sample_cropped_augmented.geojson)
+python main.py --geojson_path data/xView_train_sample_cropped.geojson --image_dir data/cropped_images --image_size 500 --save_augmented --save_dir data/augmented_images --num_augmented_visualizations 50
+
+
+3.2 Run the dashboard.py and use it to control the pipeline/preprocessor.
+The dashboard also has options for visualizing the sample image, original images vs processed images, Class Distribution, and map of these images.
+
+
+Sources:
+http://xviewdataset.org
+https://www.tensorflow.org
+https://pytorch.org
+https://dash.plotly.com

@@ -65,12 +65,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Satellite Image Preprocessor")
 
     # Define command line arguments
-    parser.add_argument("--geojson_path", type=str, required=True, help="Path to the geojson file")
-    parser.add_argument("--image_dir", type=str, required=True, help="Directory containing images")
+    parser.add_argument("--geojson_path", type=str, required=True, help="Path to the geojson file used as an input")
+    parser.add_argument("--image_dir", type=str, required=True, help="Directory containing images used as an input")
     parser.add_argument("--crop_image_dir", type=str, required=False, help="Directory to save cropped images, required if cropping is enabled")
     parser.add_argument("--save_dir", type=str, required=False, help="Directory to save augmented images")
-    parser.add_argument("--image_size", type=int, default=256, help="Size to which images are resized")
-    parser.add_argument("--crop_size", type=int, default=300, help="Size of the cropped images")
+    parser.add_argument("--image_size", type=int, default=500, help="Size to which images are resized in augmentation and creation of DataLoader (batches)")
+    parser.add_argument("--crop_size", type=int, default=500, help="Size of the cropped images")
     parser.add_argument("--batch_size", type=int, default=16, help="Batch size for DataLoader")
     parser.add_argument("--sample_image_id", type=str, required=False, help="ID of the sample image to visualize")
     parser.add_argument("--enable_cropping", action='store_true', help="Enable cropping of images")
