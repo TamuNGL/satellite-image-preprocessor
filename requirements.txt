@@ -8,5 +8,5 @@ numpy==1.26.4
 pandas==2.2.2
 Pillow==10.3.0
 plotly==5.19.0
-torch==2.3.0
-torchvision==0.17.0
+torch
+torchvision
