@@ -96,7 +96,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="enable-cropping",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
@@ -165,7 +164,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="save-augmented",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
@@ -269,7 +267,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="enable-resize",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
@@ -316,7 +313,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="enable-horizontal-flip",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
@@ -339,7 +335,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="enable-vertical-flip",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
@@ -362,7 +357,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="enable-color-jitter",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
@@ -481,7 +475,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="enable-rotation",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
@@ -527,7 +520,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="enable-random-resized-crop",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
@@ -597,7 +589,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="enable-random-affine",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
@@ -691,7 +682,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="enable-random-grayscale",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
@@ -714,7 +704,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="enable-gaussian-blur",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
@@ -785,7 +774,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="visualize-image-sample",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
@@ -864,7 +852,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="visualize-augmentations",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
@@ -910,7 +897,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="visualize-class-distribution",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
@@ -933,7 +919,6 @@ app.layout = dbc.Container(
                                         dbc.Col(
                                             dbc.Switch(
                                                 id="visualize-map",
-                                                className="form-check-input",
                                                 persistence=True,
                                                 persistence_type="local",
                                             ),
