@@ -8,7 +8,6 @@ from torch.utils.data import Dataset, DataLoader  # Dataset and DataLoader class
 import torch  # PyTorch library
 import logging  # Logging module
 import plotly.express as px  # Plotting library
-import matplotlib.pyplot as plt  # Plotting library
 import numpy as np  # Numerical operations
 import random  # Random operations
 from image_augmentation import (

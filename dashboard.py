@@ -24,6 +24,7 @@ app = dash.Dash(
     __name__,
     server=server,
     external_stylesheets=[dbc.themes.LUX, dbc.icons.FONT_AWESOME],
+    assets_folder='assets' 
 )
 
 # Create a switch for light/dark mode
@@ -115,16 +116,22 @@ app.layout = dbc.Container(
                                 # Cropped images output directory input
                                 dbc.Row(
                                     [
-                                        dbc.Label("Cropped Images Output", width=2),
-                                        dbc.Col(
-                                            dbc.Input(
-                                                id="input-crop-image-dir",
-                                                type="text",
-                                                placeholder="Enter path to cropped image directory",
-                                                persistence=True,
-                                                persistence_type="local",
-                                            ),
-                                            width=10,
+                                        html.Div(
+                                            [
+                                                dbc.Label("Cropped Images Output", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="input-crop-image-dir",
+                                                        type="text",
+                                                        placeholder="Enter path to cropped image directory",
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="crop-image-dir-container",
+                                            style={"display": "none"},  # Initially hidden
                                         ),
                                     ],
                                     className="mb-3",
@@ -132,16 +139,22 @@ app.layout = dbc.Container(
                                 # Crop size input
                                 dbc.Row(
                                     [
-                                        dbc.Label("Crop Size", width=2),
-                                        dbc.Col(
-                                            dbc.Input(
-                                                id="crop-size",
-                                                type="number",
-                                                value=256,
-                                                persistence=True,
-                                                persistence_type="local",
-                                            ),
-                                            width=10,
+                                        html.Div(
+                                            [
+                                                dbc.Label("Crop Size", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="crop-size",
+                                                        type="number",
+                                                        value=256,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="crop-size-container",
+                                            style={"display": "none"},  # Initially hidden
                                         ),
                                     ],
                                     className="mb-3",
@@ -172,16 +185,22 @@ app.layout = dbc.Container(
                                 # Augmented images output directory input
                                 dbc.Row(
                                     [
-                                        dbc.Label("Augmented Images Output", width=2),
-                                        dbc.Col(
-                                            dbc.Input(
-                                                id="input-save-dir",
-                                                type="text",
-                                                placeholder="Enter path to augmented image directory",
-                                                persistence=True,
-                                                persistence_type="local",
-                                            ),
-                                            width=10,
+                                        html.Div(
+                                            [
+                                                dbc.Label("Augmented Images Output", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="input-save-dir",
+                                                        type="text",
+                                                        placeholder="Enter path to augmented image directory",
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="save-dir-container",
+                                            style={"display": "none"},
                                         ),
                                     ],
                                     className="mb-3",
@@ -189,18 +208,22 @@ app.layout = dbc.Container(
                                 # Number of augmented images input
                                 dbc.Row(
                                     [
-                                        dbc.Label(
-                                            "Number of Augmented Images", width=2
-                                        ),
-                                        dbc.Col(
-                                            dbc.Input(
-                                                id="num-augmented-images",
-                                                type="number",
-                                                value=5,
-                                                persistence=True,
-                                                persistence_type="local",
-                                            ),
-                                            width=10,
+                                        html.Div(
+                                            [
+                                                dbc.Label("Number of Augmented Images", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="num-augmented-images",
+                                                        type="number",
+                                                        value=5,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="num-augmented-images-container",
+                                            style={"display": "none"},
                                         ),
                                     ],
                                     className="mb-3",
@@ -239,52 +262,523 @@ app.layout = dbc.Container(
                                     ],
                                     className="mb-3",
                                 ),
-                                # Sample image upload
+
+                                # Enable resize switch
                                 dbc.Row(
                                     [
-                                        dbc.Label("Sample Image to visualize", width=2),
                                         dbc.Col(
-                                            dcc.Upload(
-                                                id="upload-sample-image",
-                                                children=html.Div(
-                                                    [
-                                                        "Drag and Drop or ",
-                                                        html.A("Select Sample Image"),
-                                                    ]
-                                                ),
-                                                style={
-                                                    "width": "100%",
-                                                    "height": "60px",
-                                                    "lineHeight": "60px",
-                                                    "borderWidth": "1px",
-                                                    "borderStyle": "dashed",
-                                                    "borderRadius": "5px",
-                                                    "textAlign": "center",
-                                                    "margin": "10px",
-                                                },
-                                                multiple=False,
+                                            dbc.Switch(
+                                                id="enable-resize",
+                                                className="form-check-input",
+                                                persistence=True,
+                                                persistence_type="local",
+                                            ),
+                                            width=2,
+                                        ),
+                                        dbc.Col(
+                                            dbc.Label(
+                                                "Enable Resize",
+                                                className="form-check-label",
+                                                html_for="enable-resize",
                                             ),
                                             width=10,
                                         ),
                                     ],
                                     className="mb-3",
                                 ),
-                                # Display for sample image filename
+                                # Resize image size input
                                 dbc.Row(
                                     [
-                                        dbc.Col(
-                                            html.Div(
-                                                id="sample-image-display",
-                                                style={
-                                                    "marginTop": 10,
-                                                    "textAlign": "center",
-                                                },
-                                            ),
-                                            width={"size": 10, "offset": 2},
-                                        )
+                                        html.Div(
+                                            [
+                                                dbc.Label("Resize Image Size", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="resize-image-size",
+                                                        type="number",
+                                                        value=256,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="resize-image-size-container",
+                                            style={"display": "none"},
+                                        ),
                                     ],
                                     className="mb-3",
                                 ),
+
+                                # Enable horizontal flip switch
+                                dbc.Row(
+                                    [
+                                        dbc.Col(
+                                            dbc.Switch(
+                                                id="enable-horizontal-flip",
+                                                className="form-check-input",
+                                                persistence=True,
+                                                persistence_type="local",
+                                            ),
+                                            width=2,
+                                        ),
+                                        dbc.Col(
+                                            dbc.Label(
+                                                "Enable Horizontal Flip",
+                                                className="form-check-label",
+                                                html_for="enable-horizontal-flip",
+                                            ),
+                                            width=10,
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Enable vertical flip switch
+                                dbc.Row(
+                                    [
+                                        dbc.Col(
+                                            dbc.Switch(
+                                                id="enable-vertical-flip",
+                                                className="form-check-input",
+                                                persistence=True,
+                                                persistence_type="local",
+                                            ),
+                                            width=2,
+                                        ),
+                                        dbc.Col(
+                                            dbc.Label(
+                                                "Enable Vertical Flip",
+                                                className="form-check-label",
+                                                html_for="enable-vertical-flip",
+                                            ),
+                                            width=10,
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Enable ColorJitter switch
+                                dbc.Row(
+                                    [
+                                        dbc.Col(
+                                            dbc.Switch(
+                                                id="enable-color-jitter",
+                                                className="form-check-input",
+                                                persistence=True,
+                                                persistence_type="local",
+                                            ),
+                                            width=2,
+                                        ),
+                                        dbc.Col(
+                                            dbc.Label(
+                                                "Enable Color Jitter",
+                                                className="form-check-label",
+                                                html_for="enable-color-jitter",
+                                            ),
+                                            width=10,
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Brightness input for ColorJitter
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            [
+                                                dbc.Label("Brightness", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="brightness",
+                                                        type="number",
+                                                        value=0.1,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                        step=0.1,
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="brightness-container",
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Contrast input for ColorJitter
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            [
+                                                dbc.Label("Contrast", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="contrast",
+                                                        type="number",
+                                                        value=0.1,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                        step=0.1,
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="contrast-container",
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Saturation input for ColorJitter
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            [
+                                                dbc.Label("Saturation", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="saturation",
+                                                        type="number",
+                                                        value=0.1,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                        step=0.1,
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="saturation-container",
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Hue input for ColorJitter
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            [
+                                                dbc.Label("Hue", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="hue",
+                                                        type="number",
+                                                        value=0.1,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                        step=0.1,
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="hue-container",
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Enable rotation switch
+                                dbc.Row(
+                                    [
+                                        dbc.Col(
+                                            dbc.Switch(
+                                                id="enable-rotation",
+                                                className="form-check-input",
+                                                persistence=True,
+                                                persistence_type="local",
+                                            ),
+                                            width=2,
+                                        ),
+                                        dbc.Col(
+                                            dbc.Label(
+                                                "Enable Rotation",
+                                                className="form-check-label",
+                                                html_for="enable-rotation",
+                                            ),
+                                            width=10,
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Rotation degrees input
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            [
+                                                dbc.Label("Rotation Degrees", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="rotation-degrees",
+                                                        type="number",
+                                                        value=10,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="rotation-degrees-container",
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Enable Random Resized Crop switch
+                                dbc.Row(
+                                    [
+                                        dbc.Col(
+                                            dbc.Switch(
+                                                id="enable-random-resized-crop",
+                                                className="form-check-input",
+                                                persistence=True,
+                                                persistence_type="local",
+                                            ),
+                                            width=2,
+                                        ),
+                                        dbc.Col(
+                                            dbc.Label(
+                                                "Enable Random Resized Crop",
+                                                className="form-check-label",
+                                                html_for="enable-random-resized-crop",
+                                            ),
+                                            width=10,
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Random Resized Crop scale input
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            [
+                                                dbc.Label("Resized Crop Scale Min", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="resized-crop-scale-min",
+                                                        type="number",
+                                                        value=0.9,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                        step=0.1,
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="resized-crop-scale-min-container",
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            [
+                                                dbc.Label("Resized Crop Scale Max", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="resized-crop-scale-max",
+                                                        type="number",
+                                                        value=1.0,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                        step=0.1,
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="resized-crop-scale-max-container",
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Enable Random Affine Transform switch
+                                dbc.Row(
+                                    [
+                                        dbc.Col(
+                                            dbc.Switch(
+                                                id="enable-random-affine",
+                                                className="form-check-input",
+                                                persistence=True,
+                                                persistence_type="local",
+                                            ),
+                                            width=2,
+                                        ),
+                                        dbc.Col(
+                                            dbc.Label(
+                                                "Enable Random Affine",
+                                                className="form-check-label",
+                                                html_for="enable-random-affine",
+                                            ),
+                                            width=10,
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Affine degrees input
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            [
+                                                dbc.Label("Affine Degrees", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="affine-degrees",
+                                                        type="number",
+                                                        value=15,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="affine-degrees-container",
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Affine translate input
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            [
+                                                dbc.Label("Affine Translate", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="affine-translate",
+                                                        type="number",
+                                                        value=0.05,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                        step=0.01,
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="affine-translate-container",
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Affine scale input
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            [
+                                                dbc.Label("Affine Scale", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="affine-scale",
+                                                        type="number",
+                                                        value=0.9,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                        step=0.1,
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="affine-scale-container",
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Enable Random Grayscale switch
+                                dbc.Row(
+                                    [
+                                        dbc.Col(
+                                            dbc.Switch(
+                                                id="enable-random-grayscale",
+                                                className="form-check-input",
+                                                persistence=True,
+                                                persistence_type="local",
+                                            ),
+                                            width=2,
+                                        ),
+                                        dbc.Col(
+                                            dbc.Label(
+                                                "Enable Random Grayscale",
+                                                className="form-check-label",
+                                                html_for="enable-random-grayscale",
+                                            ),
+                                            width=10,
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Enable Gaussian Blur switch
+                                dbc.Row(
+                                    [
+                                        dbc.Col(
+                                            dbc.Switch(
+                                                id="enable-gaussian-blur",
+                                                className="form-check-input",
+                                                persistence=True,
+                                                persistence_type="local",
+                                            ),
+                                            width=2,
+                                        ),
+                                        dbc.Col(
+                                            dbc.Label(
+                                                "Enable Gaussian Blur",
+                                                className="form-check-label",
+                                                html_for="enable-gaussian-blur",
+                                            ),
+                                            width=10,
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Gaussian Blur kernel size input
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            [
+                                                dbc.Label("Gaussian Blur Kernel Size", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="gaussian-blur-kernel",
+                                                        type="number",
+                                                        value=3,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="gaussian-blur-kernel-container",
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Gaussian Blur sigma input
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            [
+                                                dbc.Label("Gaussian Blur Sigma", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="gaussian-blur-sigma",
+                                                        type="number",
+                                                        value=0.1,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                        step=0.1,
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="gaussian-blur-sigma-container",
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+
                                 # Visualize image sample switch
                                 dbc.Row(
                                     [
@@ -308,6 +802,62 @@ app.layout = dbc.Container(
                                     ],
                                     className="mb-3",
                                 ),
+                                # Sample image upload
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            [
+                                                dbc.Label("Sample Image to visualize", width=2),
+                                                dbc.Col(
+                                                    dcc.Upload(
+                                                        id="upload-sample-image",
+                                                        children=html.Div(
+                                                            [
+                                                                "Drag and Drop or ",
+                                                                html.A("Select Sample Image"),
+                                                            ]
+                                                        ),
+                                                        style={
+                                                            "width": "100%",
+                                                            "height": "60px",
+                                                            "lineHeight": "60px",
+                                                            "borderWidth": "1px",
+                                                            "borderStyle": "dashed",
+                                                            "borderRadius": "5px",
+                                                            "textAlign": "center",
+                                                            "margin": "10px",
+                                                        },
+                                                        multiple=False,
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="sample-image-upload-container",
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Display for sample image filename
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            dbc.Col(
+                                                html.Div(
+                                                    id="sample-image-display",
+                                                    style={
+                                                        "marginTop": 10,
+                                                        "textAlign": "center",
+                                                    },
+                                                ),
+                                                width={"size": 10, "offset": 2},
+                                            ),
+                                            id="sample-image-display-container",
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
                                 # Visualize augmentations switch
                                 dbc.Row(
                                     [
@@ -327,6 +877,29 @@ app.layout = dbc.Container(
                                                 html_for="visualize-augmentations",
                                             ),
                                             width=10,
+                                        ),
+                                    ],
+                                    className="mb-3",
+                                ),
+                                # Number of augmented visualizations input
+                                dbc.Row(
+                                    [
+                                        html.Div(
+                                            [
+                                                dbc.Label("Number of Augmented Visualizations", width=2),
+                                                dbc.Col(
+                                                    dbc.Input(
+                                                        id="num-augmented-visualizations",
+                                                        type="number",
+                                                        value=5,
+                                                        persistence=True,
+                                                        persistence_type="local",
+                                                    ),
+                                                    width=10,
+                                                ),
+                                            ],
+                                            id="num-augmented-visualizations-container",
+                                            style={"display": "none"},
                                         ),
                                     ],
                                     className="mb-3",
@@ -371,26 +944,6 @@ app.layout = dbc.Container(
                                                 "Visualize Map",
                                                 className="form-check-label",
                                                 html_for="visualize-map",
-                                            ),
-                                            width=10,
-                                        ),
-                                    ],
-                                    className="mb-3",
-                                ),
-                                # Number of augmented visualizations input
-                                dbc.Row(
-                                    [
-                                        dbc.Label(
-                                            "Number of Augmented Visualizations",
-                                            width=2,
-                                        ),
-                                        dbc.Col(
-                                            dbc.Input(
-                                                id="num-augmented-visualizations",
-                                                type="number",
-                                                value=5,
-                                                persistence=True,
-                                                persistence_type="local",
                                             ),
                                             width=10,
                                         ),
@@ -506,6 +1059,134 @@ app.layout = dbc.Container(
     fluid=True,
 )
 
+# Callback to toggle visibility of the cropping inputs
+@app.callback(
+    [
+        Output("crop-image-dir-container", "style"),
+        Output("crop-size-container", "style"),
+    ],
+    Input("enable-cropping", "value"),
+)
+def toggle_cropping_fields(enable_cropping):
+    if enable_cropping:
+        return {"display": "flex"}, {"display": "flex"}
+    else:
+        return {"display": "none"}, {"display": "none"}
+    
+@app.callback(
+    [
+        Output("save-dir-container", "style"),
+        Output("num-augmented-images-container", "style"),
+    ],
+    Input("save-augmented", "value"),
+)
+def toggle_save_augmented_fields(save_augmented):
+    if save_augmented:
+        return {"display": "flex"}, {"display": "flex"}
+    else:
+        return {"display": "none"}, {"display": "none"}
+
+# Callback to toggle visibility of the resize input
+@app.callback(
+    Output("resize-image-size-container", "style"),
+    Input("enable-resize", "value"),
+)
+def toggle_resize_input(enable_resize):
+    if enable_resize:
+        return {"display": "flex"}
+    else:
+        return {"display": "none"}
+
+# Callback to toggle visibility of the ColorJitter inputs
+@app.callback(
+    [
+        Output("brightness-container", "style"),
+        Output("contrast-container", "style"),
+        Output("saturation-container", "style"),
+        Output("hue-container", "style"),
+    ],
+    Input("enable-color-jitter", "value"),
+)
+def toggle_color_jitter_fields(enable_color_jitter):
+    if enable_color_jitter:
+        return [{"display": "flex"}] * 4
+    else:
+        return [{"display": "none"}] * 4
+
+# Callback to toggle visibility of the rotation input
+@app.callback(
+    Output("rotation-degrees-container", "style"),
+    Input("enable-rotation", "value"),
+)
+def toggle_rotation_input(enable_rotation):
+    if enable_rotation:
+        return {"display": "flex"}
+    else:
+        return {"display": "none"}
+
+# Callback to toggle visibility of the Random Resized Crop inputs
+@app.callback(
+    [
+        Output("resized-crop-scale-min-container", "style"),
+        Output("resized-crop-scale-max-container", "style"),
+    ],
+    Input("enable-random-resized-crop", "value"),
+)
+def toggle_random_resized_crop_fields(enable_random_resized_crop):
+    if enable_random_resized_crop:
+        return {"display": "flex"}, {"display": "flex"}
+    else:
+        return {"display": "none"}, {"display": "none"}
+
+# Callback to toggle visibility of the affine transform inputs
+@app.callback(
+    [
+        Output("affine-degrees-container", "style"),
+        Output("affine-translate-container", "style"),
+        Output("affine-scale-container", "style"),
+    ],
+    Input("enable-random-affine", "value"),
+)
+def toggle_affine_fields(enable_random_affine):
+    if enable_random_affine:
+        return {"display": "flex"}, {"display": "flex"}, {"display": "flex"}
+    else:
+        return {"display": "none"}, {"display": "none"}, {"display": "none"}
+
+# Callback to toggle visibility of the Gaussian Blur inputs
+@app.callback(
+    [
+        Output("gaussian-blur-kernel-container", "style"),
+        Output("gaussian-blur-sigma-container", "style"),
+    ],
+    Input("enable-gaussian-blur", "value"),
+)
+def toggle_gaussian_blur_fields(enable_gaussian_blur):
+    if enable_gaussian_blur:
+        return {"display": "flex"}, {"display": "flex"}
+    else:
+        return {"display": "none"}, {"display": "none"}
+@app.callback(
+    [
+        Output("sample-image-upload-container", "style"),
+        Output("sample-image-display-container", "style"),
+    ],
+    Input("visualize-image-sample", "value"),
+)
+def toggle_sample_image_fields(visualize_image_sample):
+    if visualize_image_sample:
+        return {"display": "flex"}, {"display": "flex"}
+    else:
+        return {"display": "none"}, {"display": "none"}
+@app.callback(
+    Output("num-augmented-visualizations-container", "style"),
+    Input("visualize-augmentations", "value"),
+)
+def toggle_augmented_visualizations_field(visualize_augmentations):
+    if visualize_augmentations:
+        return {"display": "flex"}
+    else:
+        return {"display": "none"}
 
 # Function to parse uploaded file contents
 def parse_contents(contents, filename):
@@ -564,6 +1245,28 @@ def display_sample_image_filename(filename):
         State("num-augmented-images", "value"),
         State("visualize-class-distribution", "value"),
         State("visualize-map", "value"),
+        State("enable-resize", "value"),
+        State("resize-image-size", "value"),
+        State("enable-horizontal-flip", "value"),
+        State("enable-vertical-flip", "value"),
+        State("enable-color-jitter", "value"),
+        State("brightness", "value"),
+        State("contrast", "value"),
+        State("saturation", "value"),
+        State("hue", "value"),
+        State("enable-rotation", "value"),
+        State("rotation-degrees", "value"),
+        State("enable-random-resized-crop", "value"),
+        State("resized-crop-scale-min", "value"),
+        State("resized-crop-scale-max", "value"),
+        State("enable-random-affine", "value"),
+        State("affine-degrees", "value"),
+        State("affine-translate", "value"),
+        State("affine-scale", "value"),
+        State("enable-random-grayscale", "value"),
+        State("enable-gaussian-blur", "value"),
+        State("gaussian-blur-kernel", "value"),
+        State("gaussian-blur-sigma", "value"),
     ],
 )
 def run_pipeline(
@@ -585,29 +1288,87 @@ def run_pipeline(
     num_augmented_images,
     visualize_class_distribution,
     visualize_map,
+    enable_resize,
+    resize_image_size,
+    enable_horizontal_flip,
+    enable_vertical_flip,
+    enable_color_jitter,
+    brightness,
+    contrast,
+    saturation,
+    hue,
+    enable_rotation,
+    rotation_degrees,
+    enable_random_resized_crop,
+    resized_crop_scale_min,
+    resized_crop_scale_max,
+    enable_random_affine,
+    affine_degrees,
+    affine_translate,
+    affine_scale,
+    enable_random_grayscale,
+    enable_gaussian_blur,
+    gaussian_blur_kernel,
+    gaussian_blur_sigma,
 ):
     # Check if the pipeline run button was clicked
     if n_clicks is None:
         raise dash.exceptions.PreventUpdate
 
     # Define the image augmentation transformations
-    augmentations = transforms.Compose(
-        [
-            transforms.Resize((image_size, image_size)),
-            transforms.RandomHorizontalFlip(),
-            transforms.RandomVerticalFlip(),
+    augmentations = []
+    
+    if enable_resize:
+        augmentations.append(transforms.Resize((resize_image_size, resize_image_size)))
+    
+    if enable_horizontal_flip:
+        augmentations.append(transforms.RandomHorizontalFlip())
+
+    if enable_vertical_flip:
+        augmentations.append(transforms.RandomVerticalFlip())
+
+    if enable_color_jitter:
+        augmentations.append(
             transforms.ColorJitter(
-                brightness=0.1, contrast=0.1, saturation=0.1, hue=0.1
-            ),
-            transforms.RandomRotation(degrees=10),
-            RandomResizedCropFunctional((image_size, image_size), scale=(0.9, 1.0)),
+                brightness=brightness,
+                contrast=contrast,
+                saturation=saturation,
+                hue=hue,
+            )
+        )
+
+    if enable_rotation:
+        augmentations.append(transforms.RandomRotation(degrees=rotation_degrees))
+
+    if enable_random_resized_crop:
+        augmentations.append(
+            RandomResizedCropFunctional(
+                (image_size, image_size),
+                scale=(resized_crop_scale_min, resized_crop_scale_max),
+            )
+        )
+
+    if enable_random_affine:
+        augmentations.append(
             RandomAffineFunctional(
-                degrees=15, translate=(0.05, 0.05), scale=(0.9, 1.1)
-            ),
-            transforms.RandomGrayscale(p=0.1),
-            transforms.GaussianBlur(kernel_size=(3, 3), sigma=(0.1, 1)),
-        ]
-    )
+                degrees=affine_degrees,
+                translate=(affine_translate, affine_translate),
+                scale=(affine_scale, 1.0 / affine_scale),
+            )
+        )
+
+    if enable_random_grayscale:
+        augmentations.append(transforms.RandomGrayscale(p=0.1))
+
+    if enable_gaussian_blur:
+        augmentations.append(
+            transforms.GaussianBlur(
+                kernel_size=(gaussian_blur_kernel, gaussian_blur_kernel),
+                sigma=(gaussian_blur_sigma, gaussian_blur_sigma),
+            )
+        )
+
+    augmentations = transforms.Compose(augmentations)
 
     # Ensure required inputs are provided
     if not geojson_file or not image_dir:
@@ -766,4 +1527,4 @@ app.clientside_callback(
 
 
 if __name__ == "__main__":
-    app.run_server(debug=False)
+    app.run_server(debug=True)
