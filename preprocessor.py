@@ -110,12 +110,13 @@ class SatelliteImagePreprocessor:
         return self
 
     def load_image(self, image_id):
-        # Load an image given its ID
         logging.info("Loading image with ID %s", image_id)
         image_path = os.path.join(self.image_dir, f"{image_id}")
         try:
             image = Image.open(image_path)
-            logging.info("Image %s loaded successfully", image_id)
+            #TODO
+            image = image.resize(self.image_size)  # Resize to the desired image size
+            logging.info("Image %s loaded and resized to %s", image_id, self.image_size)
         except FileNotFoundError:
             logging.error(
                 "Image %s not found in directory %s", image_id, self.image_dir
