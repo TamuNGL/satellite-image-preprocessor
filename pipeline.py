@@ -3,7 +3,7 @@ import logging
 import plotly.express as px
 import geopandas as gpd
 from torchvision import transforms
-from image_augmentation import RandomAffineFunctional, RandomResizedCropFunctional
+from image_transformations import RandomAffineFunctional, RandomResizedCropFunctional
 from preprocessor import SatelliteImagePreprocessor
 from constants import category_mapping
 from utilities import parse_contents
@@ -18,15 +18,14 @@ def run_pipeline(
     save_dir,
     sample_image_contents,
     sample_image_filename,
-    image_size,
     crop_size,
     batch_size,
     enable_cropping,
     visualize_image_sample,
-    visualize_augmentations,
-    num_augmented_visualizations,
-    save_augmented,
-    num_augmented_images,
+    visualize_transformations,
+    num_transformed_visualizations,
+    save_transformed,
+    num_transformed_images,
     visualize_class_distribution,
     visualize_map,
     enable_resize,
@@ -52,20 +51,20 @@ def run_pipeline(
     gaussian_blur_kernel,
     gaussian_blur_sigma,
 ):
-    # Define the image augmentation transformations
-    augmentations = []
+    # Define the image transformation transformations
+    transformations = []
 
     if enable_resize:
-        augmentations.append(transforms.Resize((resize_image_size, resize_image_size)))
+        transformations.append(transforms.Resize((resize_image_size, resize_image_size)))
 
     if enable_horizontal_flip:
-        augmentations.append(transforms.RandomHorizontalFlip())
+        transformations.append(transforms.RandomHorizontalFlip())
 
     if enable_vertical_flip:
-        augmentations.append(transforms.RandomVerticalFlip())
+        transformations.append(transforms.RandomVerticalFlip())
 
     if enable_color_jitter:
-        augmentations.append(
+        transformations.append(
             transforms.ColorJitter(
                 brightness=brightness,
                 contrast=contrast,
@@ -75,18 +74,18 @@ def run_pipeline(
         )
 
     if enable_rotation:
-        augmentations.append(transforms.RandomRotation(degrees=rotation_degrees))
+        transformations.append(transforms.RandomRotation(degrees=rotation_degrees))
 
     if enable_random_resized_crop:
-        augmentations.append(
+        transformations.append(
             RandomResizedCropFunctional(
-                (image_size, image_size),
+                (resize_image_size, resize_image_size),
                 scale=(resized_crop_scale_min, resized_crop_scale_max),
             )
         )
 
     if enable_random_affine:
-        augmentations.append(
+        transformations.append(
             RandomAffineFunctional(
                 degrees=affine_degrees,
                 translate=(affine_translate, affine_translate),
@@ -95,17 +94,17 @@ def run_pipeline(
         )
 
     if enable_random_grayscale:
-        augmentations.append(transforms.RandomGrayscale(p=0.1))
+        transformations.append(transforms.RandomGrayscale(p=0.1))
 
     if enable_gaussian_blur:
-        augmentations.append(
+        transformations.append(
             transforms.GaussianBlur(
                 kernel_size=(gaussian_blur_kernel, gaussian_blur_kernel),
                 sigma=(gaussian_blur_sigma, gaussian_blur_sigma),
             )
         )
 
-    augmentations = transforms.Compose(augmentations)
+    transformations = transforms.Compose(transformations)
 
     # Ensure required inputs are provided
     if not geojson_file or not image_dir:
@@ -127,18 +126,22 @@ def run_pipeline(
             geojson_file,
             image_dir,
             category_mapping,
-            augmentations,
-            image_size=(image_size, image_size),
+            transformations,
+            image_size=(resize_image_size, resize_image_size),
             crop_size=(crop_size, crop_size) if enable_cropping else None,
             enable_cropping=enable_cropping,
             crop_image_dir=crop_image_dir,
             save_dir=save_dir,
-            save_augmented=save_augmented,
+            save_transformed=save_transformed,
         )
         pipeline.load_dataset().clean_data().extract_bounding_boxes().categorize_objects().crop_and_update()
 
+        # Create dataloader
+        dataloader = pipeline.create_dataloader(batch_size=batch_size)
+        images, bboxes = next(iter(dataloader))
+
         fig_image = None
-        fig_augmented = None
+        fig_transformed = None
         fig_class_distribution = None
 
         # Visualize sample image if requested
@@ -152,17 +155,13 @@ def run_pipeline(
                     f.write(sample_image_data)
                 fig_image = pipeline.visualize_sample(sample_image_filename)
 
-        # Visualize augmentations if requested
-        if visualize_augmentations:
-            fig_augmented = pipeline.visualize_augmented_images(
-                num_augmented_visualizations
+        # Visualize transformations if requested
+        if visualize_transformations:
+            fig_transformed = pipeline.visualize_transformed_images(
+                num_transformed_visualizations
             )
-        if save_augmented:
-            pipeline.save_augmented_data(num_augmented_images)
-
-        # Create dataloader and visualize class distribution if requested
-        dataloader = pipeline.create_dataloader(batch_size=batch_size)
-        images, bboxes = next(iter(dataloader))
+        if save_transformed:
+            pipeline.save_transformed_data(num_transformed_images)
 
         if visualize_class_distribution:
             # Create the class distribution visualization
@@ -213,8 +212,8 @@ def run_pipeline(
 
         # Determine which graphs to display
         image_graph_style = {"display": "block"} if fig_image else {"display": "none"}
-        augmentation_graph_style = (
-            {"display": "block"} if fig_augmented else {"display": "none"}
+        transformation_graph_style = (
+            {"display": "block"} if fig_transformed else {"display": "none"}
         )
         class_distribution_graph_style = (
             {"display": "block"} if fig_class_distribution else {"display": "none"}
@@ -224,8 +223,8 @@ def run_pipeline(
             f"Pipeline executed successfully. Image shape: {images.shape}",
             image_graph_style,
             fig_image or {},
-            augmentation_graph_style,
-            fig_augmented or {},
+            transformation_graph_style,
+            fig_transformed or {},
             class_distribution_graph_style,
             fig_class_distribution or {},
             folium_map_html,

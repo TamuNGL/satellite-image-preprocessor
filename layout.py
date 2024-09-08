@@ -142,12 +142,12 @@ def create_layout():
                                         ],
                                         className="mb-3",
                                     ),
-                                    # Save augmented images switch
+                                    # Save transformed images switch
                                     dbc.Row(
                                         [
                                             dbc.Col(
                                                 dbc.Switch(
-                                                    id="save-augmented",
+                                                    id="save-transformed",
                                                     persistence=True,
                                                     persistence_type="local",
                                                 ),
@@ -155,32 +155,32 @@ def create_layout():
                                             ),
                                             dbc.Col(
                                                 dbc.Label(
-                                                    "Save Augmented Images",
+                                                    "Save Transformed Images",
                                                     className="form-check-label",
-                                                    html_for="save-augmented",
+                                                    html_for="save-transformed",
                                                 ),
                                                 width=10,
                                             ),
                                         ],
                                         className="mb-3",
                                     ),
-                                    # Augmented images output directory input
+                                    # transformed images output directory input
                                     dbc.Row(
                                         [
                                             html.Div(
                                                 [
                                                     dbc.Label(
-                                                        "Augmented Images Output",
+                                                        "transformed Images Output",
                                                         width=2,
                                                     ),
                                                     dbc.Col(
                                                         dbc.Input(
                                                             id="input-save-dir",
                                                             type="text",
-                                                            placeholder="Enter path to augmented images directory",
+                                                            placeholder="Enter path to transformed images directory",
                                                             persistence=True,
                                                             persistence_type="local",
-                                                            value="data/augmented_images",
+                                                            value="data/transformed_images",
                                                         ),
                                                         width=10,
                                                     ),
@@ -191,18 +191,18 @@ def create_layout():
                                         ],
                                         className="mb-3",
                                     ),
-                                    # Number of augmented images input
+                                    # Number of transformed images input
                                     dbc.Row(
                                         [
                                             html.Div(
                                                 [
                                                     dbc.Label(
-                                                        "Number of Augmented Images",
+                                                        "Number of transformed Images",
                                                         width=2,
                                                     ),
                                                     dbc.Col(
                                                         dbc.Input(
-                                                            id="num-augmented-images",
+                                                            id="num-transformed-images",
                                                             type="number",
                                                             value=5,
                                                             persistence=True,
@@ -211,25 +211,8 @@ def create_layout():
                                                         width=10,
                                                     ),
                                                 ],
-                                                id="num-augmented-images-container",
+                                                id="num-transformed-images-container",
                                                 style={"display": "none"},
-                                            ),
-                                        ],
-                                        className="mb-3",
-                                    ),
-                                    # Image size input
-                                    dbc.Row(
-                                        [
-                                            dbc.Label("Image Size/Resize", width=2),
-                                            dbc.Col(
-                                                dbc.Input(
-                                                    id="image-size",
-                                                    type="number",
-                                                    value=256,
-                                                    persistence=True,
-                                                    persistence_type="local",
-                                                ),
-                                                width=10,
                                             ),
                                         ],
                                         className="mb-3",
@@ -279,7 +262,7 @@ def create_layout():
                                             html.Div(
                                                 [
                                                     dbc.Label(
-                                                        "Resize Image Size", width=2
+                                                        "Image Size/Resize", width=2
                                                     ),
                                                     dbc.Col(
                                                         dbc.Input(
@@ -858,12 +841,12 @@ def create_layout():
                                         ],
                                         className="mb-3",
                                     ),
-                                    # Visualize augmentations switch
+                                    # Visualize transformations switch
                                     dbc.Row(
                                         [
                                             dbc.Col(
                                                 dbc.Switch(
-                                                    id="visualize-augmentations",
+                                                    id="visualize-transformations",
                                                     persistence=True,
                                                     persistence_type="local",
                                                 ),
@@ -871,27 +854,27 @@ def create_layout():
                                             ),
                                             dbc.Col(
                                                 dbc.Label(
-                                                    "Visualize Augmentations",
+                                                    "Visualize Transformations",
                                                     className="form-check-label",
-                                                    html_for="visualize-augmentations",
+                                                    html_for="visualize-transformations",
                                                 ),
                                                 width=10,
                                             ),
                                         ],
                                         className="mb-3",
                                     ),
-                                    # Number of augmented visualizations input
+                                    # Number of transformed visualizations input
                                     dbc.Row(
                                         [
                                             html.Div(
                                                 [
                                                     dbc.Label(
-                                                        "Number of Augmented Visualizations",
+                                                        "Number of Transformed Visualizations",
                                                         width=2,
                                                     ),
                                                     dbc.Col(
                                                         dbc.Input(
-                                                            id="num-augmented-visualizations",
+                                                            id="num-transformed-visualizations",
                                                             type="number",
                                                             value=5,
                                                             persistence=True,
@@ -900,7 +883,7 @@ def create_layout():
                                                         width=10,
                                                     ),
                                                 ],
-                                                id="num-augmented-visualizations-container",
+                                                id="num-transformed-visualizations-container",
                                                 style={"display": "none"},
                                             ),
                                         ],
@@ -997,15 +980,15 @@ def create_layout():
                                 style={"display": "none"},
                             ),
                             dcc.Loading(
-                                id="loading-augmentation-graph",
+                                id="loading-transformation-graph",
                                 children=[
                                     html.Div(
                                         dcc.Graph(
-                                            id="augmentation-graph",
+                                            id="transformation-graph",
                                             style={"width": "100%"},
                                         ),
                                         style={"display": "none"}, 
-                                        id="augmented-images-graph-div"
+                                        id="transformed-images-graph-div"
                                     )
                                 ],
                                 type="cube",

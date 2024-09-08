@@ -1,4 +1,3 @@
-import os
 import traceback
 import logging
 from dash import Input, Output, State
@@ -23,16 +22,16 @@ def register_callbacks(app):
         else:
             return {"display": "none"}, {"display": "none"}
 
-    # Callback to toggle visibility of the save augmented images inputs
+    # Callback to toggle visibility of the save transformed images inputs
     @app.callback(
         [
             Output("save-dir-container", "style"),
-            Output("num-augmented-images-container", "style"),
+            Output("num-transformed-images-container", "style"),
         ],
-        Input("save-augmented", "value"),
+        Input("save-transformed", "value"),
     )
-    def toggle_save_augmented_fields(save_augmented):
-        if save_augmented:
+    def toggle_save_transformed_fields(save_transformed):
+        if save_transformed:
             return {"display": "flex"}, {"display": "flex"}
         else:
             return {"display": "none"}, {"display": "none"}
@@ -134,17 +133,17 @@ def register_callbacks(app):
         else:
             return {"display": "none"}, {"display": "none"}, {"display": "none"}, {"display": "none"}
 
-    # Callback to toggle visibility of the augmented visualizations input
+    # Callback to toggle visibility of the transformed visualizations input
     @app.callback(
         [
-            Output("num-augmented-visualizations-container", "style"),
-            Output("loading-augmentation-graph", "style"),
-            Output("augmented-images-graph-div", "style"),
+            Output("num-transformed-visualizations-container", "style"),
+            Output("loading-transformation-graph", "style"),
+            Output("transformed-images-graph-div", "style"),
         ],
-        Input("visualize-augmentations", "value"),
+        Input("visualize-transformations", "value"),
     )
-    def toggle_augmented_visualizations_field(visualize_augmentations):
-        if visualize_augmentations:
+    def toggle_transformed_visualizations_field(visualize_transformations):
+        if visualize_transformations:
             return {"display": "flex"}, {"display": "flex"}, {"display": "flex"}
         else:
             return {"display": "none"}, {"display": "none"}, {"display": "none"}
@@ -191,8 +190,8 @@ def register_callbacks(app):
             Output("pipeline-output", "children"),
             Output("image-graph", "style"),
             Output("image-graph", "figure"),
-            Output("augmentation-graph", "style"),
-            Output("augmentation-graph", "figure"),
+            Output("transformation-graph", "style"),
+            Output("transformation-graph", "figure"),
             Output("class-distribution-graph", "style"),
             Output("class-distribution-graph", "figure"),
             Output("folium-map", "srcDoc"),
@@ -206,15 +205,14 @@ def register_callbacks(app):
             State("input-save-dir", "value"),
             State("upload-sample-image", "contents"),
             State("upload-sample-image", "filename"),
-            State("image-size", "value"),
             State("crop-size", "value"),
             State("batch-size", "value"),
             State("enable-cropping", "value"),
             State("visualize-image-sample", "value"),
-            State("visualize-augmentations", "value"),
-            State("num-augmented-visualizations", "value"),
-            State("save-augmented", "value"),
-            State("num-augmented-images", "value"),
+            State("visualize-transformations", "value"),
+            State("num-transformed-visualizations", "value"),
+            State("save-transformed", "value"),
+            State("num-transformed-images", "value"),
             State("visualize-class-distribution", "value"),
             State("visualize-map", "value"),
             State("enable-resize", "value"),
@@ -249,15 +247,14 @@ def register_callbacks(app):
         save_dir,
         sample_image_contents,
         sample_image_filename,
-        image_size,
         crop_size,
         batch_size,
         enable_cropping,
         visualize_image_sample,
-        visualize_augmentations,
-        num_augmented_visualizations,
-        save_augmented,
-        num_augmented_images,
+        visualize_transformations,
+        num_transformed_visualizations,
+        save_transformed,
+        num_transformed_images,
         visualize_class_distribution,
         visualize_map,
         enable_resize,
@@ -289,10 +286,10 @@ def register_callbacks(app):
         try:
             return run_pipeline(
                 geojson_file, image_dir, crop_image_dir, save_dir, 
-                sample_image_contents, sample_image_filename, image_size, 
+                sample_image_contents, sample_image_filename, 
                 crop_size, batch_size, enable_cropping, visualize_image_sample,
-                visualize_augmentations, num_augmented_visualizations, save_augmented,
-                num_augmented_images, visualize_class_distribution, visualize_map,
+                visualize_transformations, num_transformed_visualizations, save_transformed,
+                num_transformed_images, visualize_class_distribution, visualize_map,
                 enable_resize, resize_image_size, enable_horizontal_flip,
                 enable_vertical_flip, enable_color_jitter, brightness, contrast, 
                 saturation, hue, enable_rotation, rotation_degrees, enable_random_resized_crop, 

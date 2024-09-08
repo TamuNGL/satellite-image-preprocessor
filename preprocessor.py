@@ -1,30 +1,40 @@
+# Standard Library Imports
+import os  # Operating system interface
+import random  # Random operations
+import logging  # Logging module
+
+# Third-Party Library Imports
 import geopandas as gpd  # Geospatial data handling
 import pandas as pd  # Data manipulation and analysis
-import os  # Operating system interface
+import numpy as np  # Numerical operations
 from PIL import Image, UnidentifiedImageError  # Image processing
+import torch  # PyTorch library
+from torch.utils.data import Dataset, DataLoader  # PyTorch Dataset and DataLoader classes
 from torchvision import transforms  # Data transformations for deep learning
 import torchvision.transforms.functional as F  # Functional interface for torchvision transforms
-from torch.utils.data import Dataset, DataLoader  # Dataset and DataLoader classes for PyTorch
-import torch  # PyTorch library
-import logging  # Logging module
+from torchvision.transforms import ToPILImage
 import plotly.express as px  # Plotting library
-import numpy as np  # Numerical operations
-import random  # Random operations
-from image_augmentation import (
+import plotly.graph_objects as go  # Plotly graph objects for advanced plotting
+from plotly.subplots import make_subplots  # Create subplot layouts in Plotly
+
+# Custom Modules and Constants
+from image_transformations import (
     RandomAffineFunctional,
     RandomResizedCropFunctional,
     adjust_bboxes,
     affine_bboxes,
     rotate_bboxes,
-)  # Custom image augmentation functions
-import plotly.graph_objects as go  # Plotly graph objects for advanced plotting
-from plotly.subplots import make_subplots  # Create subplot layouts in Plotly
+    resize_image_and_bboxes
+)  # Custom image transformation functions
 from constants import category_mapping  # Category mapping constants
+
+
 
 # Configure logging for the application
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
+
 
 class SatelliteImagePreprocessor:
     def __init__(
@@ -32,26 +42,28 @@ class SatelliteImagePreprocessor:
         geojson_path,
         image_dir,
         category_mapping,
-        augmentations,
+        transformations,
         image_size=(256, 256),
         crop_size=None,
         enable_cropping=False,
         crop_image_dir=None,
         save_dir=None,
-        save_augmented=False,
+        save_transformed=False,
     ):
         # Initialize the preprocessor with various settings and paths
         self.geojson_path = geojson_path
         self.image_dir = image_dir
         self.crop_image_dir = crop_image_dir
         self.category_mapping = category_mapping
-        self.augmentations = augmentations
+        self.transformations = transformations
         self.image_size = image_size
         self.crop_size = crop_size
         self.enable_cropping = enable_cropping
         self.save_dir = save_dir
-        self.save_augmented = save_augmented
+        self.save_transformed = save_transformed
         self.gdf = None
+        self.dataset = None
+        self.dataloader = None
         logging.info(
             "Initialized SatelliteImagePreprocessor with image size %s and crop size %s",
             image_size,
@@ -114,7 +126,7 @@ class SatelliteImagePreprocessor:
         image_path = os.path.join(self.image_dir, f"{image_id}")
         try:
             image = Image.open(image_path)
-            logging.info("Image %s loaded and resized to %s", image_id, self.image_size)
+            logging.info("Image %s loaded with size %s", image_id, image.size)
         except FileNotFoundError:
             logging.error(
                 "Image %s not found in directory %s", image_id, self.image_dir
@@ -322,19 +334,19 @@ class SatelliteImagePreprocessor:
                 self,
                 gdf,
                 image_dir,
-                transform=None,
+                transformations=None,
                 load_image_func=None,
                 save_dir=None,
-                save_augmented=False,
+                save_transformed=False,
             ):
                 self.gdf = gdf
                 self.image_dir = image_dir
-                self.transform = transform
+                self.transformations = transformations
                 self.load_image = load_image_func
                 self.save_dir = save_dir
-                self.save_augmented = save_augmented
+                self.save_transformed = save_transformed
                 self.to_tensor = transforms.ToTensor()
-                if self.save_augmented and self.save_dir:
+                if self.save_transformed and self.save_dir:
                     os.makedirs(self.save_dir, exist_ok=True)
 
             def __len__(self):
@@ -348,9 +360,10 @@ class SatelliteImagePreprocessor:
                     bboxes = image_id_gdf[["xmin", "ymin", "xmax", "ymax"]].values
                     type_ids = image_id_gdf["type_id"].values
 
-                    if self.transform:
+                    if self.transformations:
                         image, bboxes = self.apply_transforms(image, bboxes)
-                    image = self.to_tensor(image)
+                    if not isinstance(image, torch.Tensor):
+                        image = self.to_tensor(image)
 
                     bboxes = torch.tensor(bboxes, dtype=torch.float32)
 
@@ -361,8 +374,12 @@ class SatelliteImagePreprocessor:
 
             def apply_transforms(self, image, bboxes):
                 # Applying the same transformations to images and bounding boxes
-                for t in self.transform.transforms:
-                    if (
+                for t in self.transformations.transforms:
+                    if isinstance(t, transforms.Resize):
+                        image, bboxes = resize_image_and_bboxes(image, bboxes, t.size)
+                        to_pil = ToPILImage()
+                        image = to_pil(image)
+                    elif (
                         isinstance(t, transforms.RandomHorizontalFlip)
                         and np.random.rand() < t.p
                     ):
@@ -399,8 +416,16 @@ class SatelliteImagePreprocessor:
                         image = t(image)
                 return image, bboxes
 
-            def visualize_augmentations(self, num_images=5):
-                # Visualize examples of augmentations
+            def visualize_transformations(self, num_images=5):
+                """
+                Visualize examples of transformations with original and transformed images side by side.
+                
+                Args:
+                    num_images (int): Number of images to display.
+                
+                Returns:
+                    fig: Plotly figure with original and transformed images.
+                """
                 num_rows = min(num_images, len(self))
 
                 # Placeholder for subplot titles
@@ -413,7 +438,7 @@ class SatelliteImagePreprocessor:
                     _, _, _, image_id = self.__getitem__(idx)
                     image_ids.append(image_id)
                     subplot_titles.extend(
-                        [f"Original - {image_id}", f"Augmented - {image_id}"]
+                        [f"Original - {image_id}", f"transformed - {image_id}"]
                     )
 
                 fig = make_subplots(
@@ -422,7 +447,7 @@ class SatelliteImagePreprocessor:
                     subplot_titles=subplot_titles,
                     horizontal_spacing=0.02,
                     vertical_spacing=0.04,
-                )  # Adjusted spacing
+                )
 
                 for i in range(num_rows):
                     idx = np.random.randint(0, len(self.gdf["image_id"].unique()))
@@ -456,7 +481,7 @@ class SatelliteImagePreprocessor:
                             col=1,
                         )
 
-                    # Plot augmented image with bounding boxes
+                    # Plot transformed image with bounding boxes
                     image_np = transforms.ToPILImage()(image)
                     fig.add_trace(go.Image(z=image_np), row=i + 1, col=2)
                     for bbox, type_id in zip(bboxes, type_ids):
@@ -519,25 +544,26 @@ class SatelliteImagePreprocessor:
                 fig.update_layout(
                     height=500 * num_rows,
                     width=1400,
-                    title_text="Original and Augmented Images",
+                    title_text="Original and transformed Images",
                     template="plotly_dark",
                 )
                 return fig
 
         logging.info("Dataset prepared successfully")
-        return SatelliteDataset(
+        self.dataset = SatelliteDataset(
             self.gdf,
             self.image_dir,
-            self.augmentations,
+            self.transformations,
             self.load_image,
             self.save_dir,
-            self.save_augmented,
+            self.save_transformed,
         )
+        return self.dataset
 
-    def visualize_augmented_images(self, num_images=5):
-        # Visualize a number of augmented images
-        dataset = self.prepare_dataset()
-        return dataset.visualize_augmentations(num_images)
+    def visualize_transformed_images(self, num_images=5):
+        # Visualize a number of transformed images
+        # dataset = self.prepare_dataset()
+        return self.dataset.visualize_transformations(num_images)
 
     def create_dataloader(self, batch_size):
         # Create a DataLoader for the dataset
@@ -546,9 +572,10 @@ class SatelliteImagePreprocessor:
         dataloader = DataLoader(
             dataset, batch_size=batch_size, shuffle=True, collate_fn=self.collate_fn
         )
+        self.dataloader = dataloader
         logging.info("DataLoader created successfully")
         return dataloader
-    
+        
     def collate_fn(self, batch):
         """
         Custom collate function that resizes images and bounding boxes to the target size.
@@ -562,82 +589,34 @@ class SatelliteImagePreprocessor:
             resized_bboxes (list): List of resized bounding boxes.
         """
 
-        def resize_image_and_bboxes(image, bboxes, target_size):
-            """
-            Resize image and adjust bounding boxes according to the new image size.
-            
-            Args:
-                image (Tensor): The input image tensor (C, H, W).
-                bboxes (list): The bounding boxes, format: (x_min, y_min, x_max, y_max).
-                target_size (tuple): The target size (height, width) for resizing.
-            
-            Returns:
-                resized_image (Tensor): The resized image.
-                resized_bboxes (list): The resized bounding boxes.
-            """
-            _, orig_h, orig_w = image.shape
-            target_h, target_w = target_size
-
-            # Resize the image
-            resize_transform = transforms.Resize((target_h, target_w))
-            resized_image = resize_transform(image)
-            
-            # Scale the bounding boxes
-            scale_x = target_w / orig_w
-            scale_y = target_h / orig_h
-            resized_bboxes = []
-            for bbox in bboxes:
-                x_min, y_min, x_max, y_max = bbox
-                resized_bbox = [
-                    x_min * scale_x,
-                    y_min * scale_y,
-                    x_max * scale_x,
-                    y_max * scale_y,
-                ]
-                resized_bboxes.append(resized_bbox)
-            
-            return resized_image, resized_bboxes
         images, bboxes, type_ids, image_ids = zip(*batch)
-        
-        # Resize images and bounding boxes
-        resized_images_and_bboxes = [
-            resize_image_and_bboxes(img, bbox, self.image_size) for img, bbox in zip(images, bboxes)
-        ]
-        
-        # Separate resized images and bounding boxes
-        resized_images, resized_bboxes = zip(*resized_images_and_bboxes)
-        
-        # Stack the resized images
-        resized_images = torch.stack(resized_images, dim=0)
-        
-        return resized_images, resized_bboxes
+        images = torch.stack(images, dim=0)
+        return images, bboxes
 
-    def save_augmented_data(self, num_augmented_images=5):
-        # Save a specified number of augmented images and their bounding boxes
-        logging.info("Saving augmented data to %s", self.save_dir)
+    def save_transformed_data(self, num_transformed_images=5):
+        # Save a specified number of transformed images and their bounding boxes
+        logging.info("Saving transformed data to %s", self.save_dir)
         if not self.save_dir:
             logging.error("Save directory not specified.")
             return
-
-        dataset = self.prepare_dataset()
-
+        
         num_saved = 0
-        augmented_bboxes = []
-        for idx in range(len(dataset)):
-            if num_saved >= num_augmented_images:
+        transformed_bboxes = []
+        for idx in range(len(self.dataset)):
+            if num_saved >= num_transformed_images:
                 break
             try:
-                image, bboxes, type_ids, image_id = dataset[idx]
-                image_path = os.path.join(self.save_dir, f"augmented_{image_id}")
+                image, bboxes, type_ids, image_id = self.dataset[idx]
+                image_path = os.path.join(self.save_dir, f"transformed_{image_id}")
                 transforms.ToPILImage()(image).save(image_path)
-                logging.info("Saved augmented image %s", image_path)
+                logging.info("Saved transformed image %s", image_path)
                 num_saved += 1
                 for bbox, type_id in zip(bboxes.numpy(), type_ids):
                     original_record = (
                         self.gdf[self.gdf["image_id"] == image_id].iloc[0].to_dict()
                     )
 
-                    augmented_bboxes.append(
+                    transformed_bboxes.append(
                         {
                             "type": "Feature",
                             "properties": {
@@ -647,7 +626,7 @@ class SatelliteImagePreprocessor:
                                 "type_id": type_id,
                                 "ingest_time": original_record.get("ingest_time", ""),
                                 "index_right": original_record.get("index_right", 0),
-                                "image_id": "augmented_" + image_id,
+                                "image_id": "transformed_" + image_id,
                                 "point_geom": original_record.get("point_geom", ""),
                                 "feature_id": original_record.get("feature_id", 0),
                                 "grid_file": original_record.get("grid_file", ""),
@@ -656,12 +635,12 @@ class SatelliteImagePreprocessor:
                         }
                     )
             except Exception as e:
-                logging.error("Error saving augmented data: %s", e)
+                logging.error("Error saving transformed data: %s", e)
 
-        augmented_gdf = gpd.GeoDataFrame.from_features(augmented_bboxes)
+        transformed_gdf = gpd.GeoDataFrame.from_features(transformed_bboxes)
 
         base_name, ext = os.path.splitext(self.geojson_path)
-        augmented_geojson_path = f"{base_name}_augmented{ext}"
-        augmented_gdf = augmented_gdf.set_crs("urn:ogc:def:crs:OGC:1.3:CRS84")
-        augmented_gdf.to_file(augmented_geojson_path, driver="GeoJSON")
-        logging.info("Augmented bounding boxes saved to %s", augmented_geojson_path)
+        transformed_geojson_path = f"{base_name}_transformed{ext}"
+        transformed_gdf = transformed_gdf.set_crs("urn:ogc:def:crs:OGC:1.3:CRS84")
+        transformed_gdf.to_file(transformed_geojson_path, driver="GeoJSON")
+        logging.info("transformed bounding boxes saved to %s", transformed_geojson_path)
