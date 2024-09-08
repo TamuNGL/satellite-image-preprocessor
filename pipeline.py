@@ -200,7 +200,7 @@ def run_pipeline(
                 grouped_gdf.geometry.centroid.y.mean(),
                 grouped_gdf.geometry.centroid.x.mean(),
             ]
-            m = folium.Map(location=center_coords, zoom_start=12)
+            m = folium.Map(location=center_coords, zoom_start=3)
 
             for _, row in grouped_gdf.iterrows():
                 folium.Marker(

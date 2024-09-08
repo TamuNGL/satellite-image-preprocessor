@@ -123,26 +123,58 @@ def register_callbacks(app):
         [
             Output("sample-image-upload-container", "style"),
             Output("sample-image-display-container", "style"),
+            Output("loading-image-sample-graph", "style"),
+            Output("image-sample-graph-div", "style")
         ],
         Input("visualize-image-sample", "value"),
     )
     def toggle_sample_image_fields(visualize_image_sample):
         if visualize_image_sample:
-            return {"display": "flex"}, {"display": "flex"}
+            return {"display": "flex"}, {"display": "flex"}, {"display": "flex"}, {"display": "flex"}
         else:
-            return {"display": "none"}, {"display": "none"}
+            return {"display": "none"}, {"display": "none"}, {"display": "none"}, {"display": "none"}
 
     # Callback to toggle visibility of the augmented visualizations input
     @app.callback(
-        Output("num-augmented-visualizations-container", "style"),
+        [
+            Output("num-augmented-visualizations-container", "style"),
+            Output("loading-augmentation-graph", "style"),
+            Output("augmented-images-graph-div", "style"),
+        ],
         Input("visualize-augmentations", "value"),
     )
     def toggle_augmented_visualizations_field(visualize_augmentations):
         if visualize_augmentations:
-            return {"display": "flex"}
+            return {"display": "flex"}, {"display": "flex"}, {"display": "flex"}
         else:
-            return {"display": "none"}
+            return {"display": "none"}, {"display": "none"}, {"display": "none"}
 
+    @app.callback(
+        [
+            Output("loading-class-distribution-graph", "style"),
+            Output("class_distribution-graph-div", "style"),
+        ],
+        Input("visualize-class-distribution", "value"),
+    )
+    def toggle_class_distribution_graph(visualize_class_distribution):
+        if visualize_class_distribution:
+            return {"display": "flex"}, {"display": "flex"}
+        else:
+            return {"display": "none"}, {"display": "none"}
+        
+    @app.callback(
+        [
+            Output("loading-folium-map", "style"),
+            Output("folium-map", "style"),
+        ],
+        Input("visualize-map", "value"),
+    )
+    def toggle_folium_map(visualize_map):
+        if visualize_map:
+            return {"display": "flex"}, {"marginBottom": "50px", "marginTop": "0px", "paddingTop": "0px"},
+        else:
+            return {"display": "none"}, {"display": "None"}
+        
     # Callback to display the selected sample image filename
     @app.callback(
         Output("sample-image-display", "children"),

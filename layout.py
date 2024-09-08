@@ -42,6 +42,7 @@ def create_layout():
                                                     placeholder="Enter path to GeoJSON file",
                                                     persistence=True,
                                                     persistence_type="local",
+                                                    value="data/geodata.geojson",
                                                 ),
                                                 width=10,
                                             ),
@@ -59,6 +60,7 @@ def create_layout():
                                                     placeholder="Enter path to image directory",
                                                     persistence=True,
                                                     persistence_type="local",
+                                                    value="data/images",
                                                 ),
                                                 width=10,
                                             ),
@@ -102,6 +104,7 @@ def create_layout():
                                                             placeholder="Enter path to cropped image directory",
                                                             persistence=True,
                                                             persistence_type="local",
+                                                            value="data/cropped_images",
                                                         ),
                                                         width=10,
                                                     ),
@@ -174,9 +177,10 @@ def create_layout():
                                                         dbc.Input(
                                                             id="input-save-dir",
                                                             type="text",
-                                                            placeholder="Enter path to augmented image directory",
+                                                            placeholder="Enter path to augmented images directory",
                                                             persistence=True,
                                                             persistence_type="local",
+                                                            value="data/augmented_images",
                                                         ),
                                                         width=10,
                                                     ),
@@ -986,10 +990,11 @@ def create_layout():
                     dbc.Col(
                         [
                             dcc.Loading(
-                                id="loading-graphs",
-                                children=[html.Div(dcc.Graph(id="image-graph"))],
+                                id="loading-image-sample-graph",
+                                children=[html.Div(dcc.Graph(id="image-graph"), style={"display": "none"}, id="image-sample-graph-div")],
                                 type="cube",
                                 color="black",
+                                style={"display": "none"},
                             ),
                             dcc.Loading(
                                 id="loading-augmentation-graph",
@@ -998,16 +1003,19 @@ def create_layout():
                                         dcc.Graph(
                                             id="augmentation-graph",
                                             style={"width": "100%"},
-                                        )
+                                        ),
+                                        style={"display": "none"}, 
+                                        id="augmented-images-graph-div"
                                     )
                                 ],
                                 type="cube",
                                 color="black",
+                                style={"display": "none"},
                             ),
                             dcc.Loading(
-                                id="loading-class-distribution",
+                                id="loading-class-distribution-graph",
                                 children=[
-                                    html.Div(dcc.Graph(id="class-distribution-graph"))
+                                    html.Div(dcc.Graph(id="class-distribution-graph"), style={"display": "none"}, id="class_distribution-graph-div")
                                 ],
                                 type="cube",
                                 color="black",
@@ -1036,16 +1044,19 @@ def create_layout():
                                             "marginBottom": "50px",
                                             "marginTop": "0px",
                                             "paddingTop": "0px",
+                                            "display": "none",
                                         },
                                     )
                                 ],
                                 type="cube",
                                 color="black",
+                                style={"display": "none"},
                             )
                         ],
                         width=8,
                         className="d-flex flex-column align-items-center",
-                        style={"padding": "0"},
+                        style={"display": "None"},
+                        id="folium-map-col",
                     )
                 ],
                 justify="center",

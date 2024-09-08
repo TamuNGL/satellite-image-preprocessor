@@ -114,8 +114,6 @@ class SatelliteImagePreprocessor:
         image_path = os.path.join(self.image_dir, f"{image_id}")
         try:
             image = Image.open(image_path)
-            #TODO
-            image = image.resize(self.image_size)  # Resize to the desired image size
             logging.info("Image %s loaded and resized to %s", image_id, self.image_size)
         except FileNotFoundError:
             logging.error(
@@ -550,13 +548,69 @@ class SatelliteImagePreprocessor:
         )
         logging.info("DataLoader created successfully")
         return dataloader
+    
+    def collate_fn(self, batch):
+        """
+        Custom collate function that resizes images and bounding boxes to the target size.
+        
+        Args:
+            batch: The batch of images, bboxes, etc.
+            image_size (tuple): Target size (height, width) to resize images and bboxes.
+        
+        Returns:
+            resized_images (Tensor): Stacked batch of resized images.
+            resized_bboxes (list): List of resized bounding boxes.
+        """
 
-    @staticmethod
-    def collate_fn(batch):
-        # Custom collate function to handle batches of images and bounding boxes
+        def resize_image_and_bboxes(image, bboxes, target_size):
+            """
+            Resize image and adjust bounding boxes according to the new image size.
+            
+            Args:
+                image (Tensor): The input image tensor (C, H, W).
+                bboxes (list): The bounding boxes, format: (x_min, y_min, x_max, y_max).
+                target_size (tuple): The target size (height, width) for resizing.
+            
+            Returns:
+                resized_image (Tensor): The resized image.
+                resized_bboxes (list): The resized bounding boxes.
+            """
+            _, orig_h, orig_w = image.shape
+            target_h, target_w = target_size
+
+            # Resize the image
+            resize_transform = transforms.Resize((target_h, target_w))
+            resized_image = resize_transform(image)
+            
+            # Scale the bounding boxes
+            scale_x = target_w / orig_w
+            scale_y = target_h / orig_h
+            resized_bboxes = []
+            for bbox in bboxes:
+                x_min, y_min, x_max, y_max = bbox
+                resized_bbox = [
+                    x_min * scale_x,
+                    y_min * scale_y,
+                    x_max * scale_x,
+                    y_max * scale_y,
+                ]
+                resized_bboxes.append(resized_bbox)
+            
+            return resized_image, resized_bboxes
         images, bboxes, type_ids, image_ids = zip(*batch)
-        images = torch.stack(images, dim=0)
-        return images, bboxes
+        
+        # Resize images and bounding boxes
+        resized_images_and_bboxes = [
+            resize_image_and_bboxes(img, bbox, self.image_size) for img, bbox in zip(images, bboxes)
+        ]
+        
+        # Separate resized images and bounding boxes
+        resized_images, resized_bboxes = zip(*resized_images_and_bboxes)
+        
+        # Stack the resized images
+        resized_images = torch.stack(resized_images, dim=0)
+        
+        return resized_images, resized_bboxes
 
     def save_augmented_data(self, num_augmented_images=5):
         # Save a specified number of augmented images and their bounding boxes
