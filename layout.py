@@ -29,6 +29,9 @@ def create_layout():
                                 "Satellite Image Preprocessor",
                                 className="text-center my-4",
                             ),
+                            html.Hr(),
+                            # Section 1: File Inputs
+                            html.H3("File Inputs"),
                             dbc.Form(
                                 [
                                     # GeoJSON file input
@@ -67,6 +70,13 @@ def create_layout():
                                         ],
                                         className="mb-3",
                                     ),
+                                ]
+                            ),
+                            html.Hr(),
+                            # Section 2: Image Processing Options
+                            html.H3("Image Processing Options"),
+                            dbc.Form(
+                                [
                                     # Enable cropping switch
                                     dbc.Row(
                                         [
@@ -217,10 +227,10 @@ def create_layout():
                                         ],
                                         className="mb-3",
                                     ),
-                                    # Batch size input for CNN
+                                    # Batch size
                                     dbc.Row(
                                         [
-                                            dbc.Label("Batch Size for CNN", width=2),
+                                            dbc.Label("Batch Size for DataLoader", width=2),
                                             dbc.Col(
                                                 dbc.Input(
                                                     id="batch-size",
@@ -234,6 +244,12 @@ def create_layout():
                                         ],
                                         className="mb-3",
                                     ),
+                                ]
+                            ),
+                            html.Hr(),
+                            # Section 3: Transformations
+                            html.H3("Transformation Settings"),
+                            dbc.Form([
                                     # Enable resize switch
                                     dbc.Row(
                                         [
@@ -758,6 +774,12 @@ def create_layout():
                                         ],
                                         className="mb-3",
                                     ),
+                                ]
+                            ),
+                            html.Hr(),
+                            # Section 4: Visualizations
+                            html.H3("Visualizations"),
+                                dbc.Form([
                                     # Visualize image sample switch
                                     dbc.Row(
                                         [
@@ -933,6 +955,8 @@ def create_layout():
                                         ],
                                         className="mb-3",
                                     ),
+                        ]
+                    ),
                                     # Run pipeline button
                                     dbc.Row(
                                         [
@@ -958,8 +982,9 @@ def create_layout():
                                         ),
                                         className="mt-4 d-flex justify-content-center",
                                     ),
-                                ]
-                            ),
+                            #     ]
+                            # ),
+                        
                         ],
                         width=8,
                         className="mx-auto",
@@ -1006,7 +1031,7 @@ def create_layout():
                         ],
                         width=8,
                         className="d-flex flex-column align-items-center",
-                        style={"padding": "0"},
+                        
                     )
                 ],
                 justify="center",
