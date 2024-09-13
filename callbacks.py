@@ -47,9 +47,32 @@ def register_callbacks(app):
         else:
             return {"display": "none"}
 
-    # Callback to toggle visibility of the ColorJitter inputs
+    # Callback to toggle visibility of the Horizontal Flip probability input
+    @app.callback(
+        Output("horizontal-flip-probability-container", "style"),
+        Input("enable-horizontal-flip", "value"),
+    )
+    def toggle_horizontal_flip_probability(enable_horizontal_flip):
+        if enable_horizontal_flip:
+            return {"display": "flex"}
+        else:
+            return {"display": "none"}
+
+    # Callback to toggle visibility of the Vertical Flip probability input
+    @app.callback(
+        Output("vertical-flip-probability-container", "style"),
+        Input("enable-vertical-flip", "value"),
+    )
+    def toggle_vertical_flip_probability(enable_vertical_flip):
+        if enable_vertical_flip:
+            return {"display": "flex"}
+        else:
+            return {"display": "none"}
+
+    # Callback to toggle visibility of the ColorJitter inputs and probability
     @app.callback(
         [
+            Output("color-jitter-probability-container", "style"),
             Output("brightness-container", "style"),
             Output("contrast-container", "style"),
             Output("saturation-container", "style"),
@@ -59,24 +82,28 @@ def register_callbacks(app):
     )
     def toggle_color_jitter_fields(enable_color_jitter):
         if enable_color_jitter:
-            return [{"display": "flex"}] * 4
+            return [{"display": "flex"}] * 5
         else:
-            return [{"display": "none"}] * 4
+            return [{"display": "none"}] * 5
 
-    # Callback to toggle visibility of the rotation input
-    @app.callback(
-        Output("rotation-degrees-container", "style"),
-        Input("enable-rotation", "value"),
-    )
-    def toggle_rotation_input(enable_rotation):
-        if enable_rotation:
-            return {"display": "flex"}
-        else:
-            return {"display": "none"}
-
-    # Callback to toggle visibility of the Random Resized Crop inputs
+    # Callback to toggle visibility of the rotation inputs and probability
     @app.callback(
         [
+            Output("rotation-probability-container", "style"),
+            Output("rotation-degrees-container", "style"),
+        ],
+        Input("enable-rotation", "value"),
+    )
+    def toggle_rotation_inputs(enable_rotation):
+        if enable_rotation:
+            return {"display": "flex"}, {"display": "flex"}
+        else:
+            return {"display": "none"}, {"display": "none"}
+
+    # Callback to toggle visibility of the Random Resized Crop inputs and probability
+    @app.callback(
+        [
+            Output("random-resized-crop-probability-container", "style"),
             Output("resized-crop-scale-min-container", "style"),
             Output("resized-crop-scale-max-container", "style"),
         ],
@@ -84,13 +111,14 @@ def register_callbacks(app):
     )
     def toggle_random_resized_crop_fields(enable_random_resized_crop):
         if enable_random_resized_crop:
-            return {"display": "flex"}, {"display": "flex"}
+            return {"display": "flex"}, {"display": "flex"}, {"display": "flex"}
         else:
-            return {"display": "none"}, {"display": "none"}
+            return {"display": "none"}, {"display": "none"}, {"display": "none"}
 
-    # Callback to toggle visibility of the affine transform inputs
+    # Callback to toggle visibility of the affine transform inputs and probability
     @app.callback(
         [
+            Output("random-affine-probability-container", "style"),
             Output("affine-degrees-container", "style"),
             Output("affine-translate-container", "style"),
             Output("affine-scale-container", "style"),
@@ -99,13 +127,25 @@ def register_callbacks(app):
     )
     def toggle_affine_fields(enable_random_affine):
         if enable_random_affine:
-            return {"display": "flex"}, {"display": "flex"}, {"display": "flex"}
+            return [{"display": "flex"}] * 4
         else:
-            return {"display": "none"}, {"display": "none"}, {"display": "none"}
+            return [{"display": "none"}] * 4
 
-    # Callback to toggle visibility of the Gaussian Blur inputs
+    # Callback to toggle visibility of the Random Grayscale probability input
+    @app.callback(
+        Output("random-grayscale-probability-container", "style"),
+        Input("enable-random-grayscale", "value"),
+    )
+    def toggle_random_grayscale_probability(enable_random_grayscale):
+        if enable_random_grayscale:
+            return {"display": "flex"}
+        else:
+            return {"display": "none"}
+
+    # Callback to toggle visibility of the Gaussian Blur inputs and probability
     @app.callback(
         [
+            Output("gaussian-blur-probability-container", "style"),
             Output("gaussian-blur-kernel-container", "style"),
             Output("gaussian-blur-sigma-container", "style"),
         ],
@@ -113,9 +153,9 @@ def register_callbacks(app):
     )
     def toggle_gaussian_blur_fields(enable_gaussian_blur):
         if enable_gaussian_blur:
-            return {"display": "flex"}, {"display": "flex"}
+            return [{"display": "flex"}] * 3
         else:
-            return {"display": "none"}, {"display": "none"}
+            return [{"display": "none"}] * 3
 
     # Callback to toggle visibility of the sample image upload fields
     @app.callback(
@@ -123,15 +163,25 @@ def register_callbacks(app):
             Output("sample-image-upload-container", "style"),
             Output("sample-image-display-container", "style"),
             Output("loading-image-sample-graph", "style"),
-            Output("image-sample-graph-div", "style")
+            Output("image-sample-graph-div", "style"),
         ],
         Input("visualize-image-sample", "value"),
     )
     def toggle_sample_image_fields(visualize_image_sample):
         if visualize_image_sample:
-            return {"display": "flex"}, {"display": "flex"}, {"display": "flex"}, {"display": "flex"}
+            return (
+                {"display": "flex"},
+                {"display": "flex"},
+                {"display": "flex"},
+                {"display": "flex"},
+            )
         else:
-            return {"display": "none"}, {"display": "none"}, {"display": "none"}, {"display": "none"}
+            return (
+                {"display": "none"},
+                {"display": "none"},
+                {"display": "none"},
+                {"display": "none"},
+            )
 
     # Callback to toggle visibility of the transformed visualizations input
     @app.callback(
@@ -160,7 +210,7 @@ def register_callbacks(app):
             return {"display": "flex"}, {"display": "flex"}
         else:
             return {"display": "none"}, {"display": "none"}
-        
+
     @app.callback(
         [
             Output("loading-folium-map", "style"),
@@ -170,10 +220,14 @@ def register_callbacks(app):
     )
     def toggle_folium_map(visualize_map):
         if visualize_map:
-            return {"display": "flex"}, {"marginBottom": "50px", "marginTop": "0px", "paddingTop": "0px"},
+            return {"display": "flex"}, {
+                "marginBottom": "50px",
+                "marginTop": "0px",
+                "paddingTop": "0px",
+            }
         else:
             return {"display": "none"}, {"display": "None"}
-        
+
     # Callback to display the selected sample image filename
     @app.callback(
         Output("sample-image-display", "children"),
@@ -218,23 +272,31 @@ def register_callbacks(app):
             State("enable-resize", "value"),
             State("resize-image-size", "value"),
             State("enable-horizontal-flip", "value"),
+            State("horizontal-flip-probability", "value"),
             State("enable-vertical-flip", "value"),
+            State("vertical-flip-probability", "value"),
             State("enable-color-jitter", "value"),
+            State("color-jitter-probability", "value"),
             State("brightness", "value"),
             State("contrast", "value"),
             State("saturation", "value"),
             State("hue", "value"),
             State("enable-rotation", "value"),
+            State("rotation-probability", "value"),
             State("rotation-degrees", "value"),
             State("enable-random-resized-crop", "value"),
+            State("random-resized-crop-probability", "value"),
             State("resized-crop-scale-min", "value"),
             State("resized-crop-scale-max", "value"),
             State("enable-random-affine", "value"),
+            State("random-affine-probability", "value"),
             State("affine-degrees", "value"),
             State("affine-translate", "value"),
             State("affine-scale", "value"),
             State("enable-random-grayscale", "value"),
+            State("random-grayscale-probability", "value"),
             State("enable-gaussian-blur", "value"),
+            State("gaussian-blur-probability", "value"),
             State("gaussian-blur-kernel", "value"),
             State("gaussian-blur-sigma", "value"),
         ],
@@ -260,23 +322,31 @@ def register_callbacks(app):
         enable_resize,
         resize_image_size,
         enable_horizontal_flip,
+        horizontal_flip_probability,
         enable_vertical_flip,
+        vertical_flip_probability,
         enable_color_jitter,
+        color_jitter_probability,
         brightness,
         contrast,
         saturation,
         hue,
         enable_rotation,
+        rotation_probability,
         rotation_degrees,
         enable_random_resized_crop,
+        random_resized_crop_probability,
         resized_crop_scale_min,
         resized_crop_scale_max,
         enable_random_affine,
+        random_affine_probability,
         affine_degrees,
         affine_translate,
         affine_scale,
         enable_random_grayscale,
+        random_grayscale_probability,
         enable_gaussian_blur,
+        gaussian_blur_probability,
         gaussian_blur_kernel,
         gaussian_blur_sigma,
     ):
@@ -285,17 +355,52 @@ def register_callbacks(app):
 
         try:
             return run_pipeline(
-                geojson_file, image_dir, crop_image_dir, save_dir, 
-                sample_image_contents, sample_image_filename, 
-                crop_size, batch_size, enable_cropping, visualize_image_sample,
-                visualize_transformations, num_transformed_visualizations, save_transformed,
-                num_transformed_images, visualize_class_distribution, visualize_map,
-                enable_resize, resize_image_size, enable_horizontal_flip,
-                enable_vertical_flip, enable_color_jitter, brightness, contrast, 
-                saturation, hue, enable_rotation, rotation_degrees, enable_random_resized_crop, 
-                resized_crop_scale_min, resized_crop_scale_max, enable_random_affine,
-                affine_degrees, affine_translate, affine_scale, enable_random_grayscale,
-                enable_gaussian_blur, gaussian_blur_kernel, gaussian_blur_sigma
+                geojson_file,
+                image_dir,
+                crop_image_dir,
+                save_dir,
+                sample_image_contents,
+                sample_image_filename,
+                crop_size,
+                batch_size,
+                enable_cropping,
+                visualize_image_sample,
+                visualize_transformations,
+                num_transformed_visualizations,
+                save_transformed,
+                num_transformed_images,
+                visualize_class_distribution,
+                visualize_map,
+                enable_resize,
+                resize_image_size,
+                enable_horizontal_flip,
+                horizontal_flip_probability,
+                enable_vertical_flip,
+                vertical_flip_probability,
+                enable_color_jitter,
+                color_jitter_probability,
+                brightness,
+                contrast,
+                saturation,
+                hue,
+                enable_rotation,
+                rotation_probability,
+                rotation_degrees,
+                enable_random_resized_crop,
+                random_resized_crop_probability,
+                resized_crop_scale_min,
+                resized_crop_scale_max,
+                enable_random_affine,
+                random_affine_probability,
+                affine_degrees,
+                affine_translate,
+                affine_scale,
+                enable_random_grayscale,
+                random_grayscale_probability,
+                enable_gaussian_blur,
+                gaussian_blur_probability,
+                gaussian_blur_kernel,
+                gaussian_blur_sigma,
             )
 
         except Exception as e:

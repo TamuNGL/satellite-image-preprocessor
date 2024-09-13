@@ -379,41 +379,63 @@ class SatelliteImagePreprocessor:
                         image, bboxes = resize_image_and_bboxes(image, bboxes, t.size)
                         to_pil = ToPILImage()
                         image = to_pil(image)
-                    elif (
-                        isinstance(t, transforms.RandomHorizontalFlip)
-                        and np.random.rand() < t.p
-                    ):
-                        t = transforms.RandomHorizontalFlip(p=1)
-                        image = t(image)
-                        bboxes[:, [0, 2]] = image.size[0] - bboxes[:, [2, 0]]
-                    elif (
-                        isinstance(t, transforms.RandomVerticalFlip)
-                        and np.random.rand() < t.p
-                    ):
-                        t = transforms.RandomVerticalFlip(p=1)
-                        image = t(image)
-                        bboxes[:, [1, 3]] = image.size[1] - bboxes[:, [3, 1]]
+                    elif isinstance(t, transforms.RandomHorizontalFlip):
+                        if np.random.rand() < t.p:
+                            t.p = 1
+                            image = t(image)
+                            bboxes[:, [0, 2]] = image.size[0] - bboxes[:, [2, 0]]
+                    elif isinstance(t, transforms.RandomVerticalFlip):
+                        if np.random.rand() < t.p:
+                            t.p = 1
+                            image = t(image)
+                            bboxes[:, [1, 3]] = image.size[1] - bboxes[:, [3, 1]]
                     elif isinstance(t, transforms.ColorJitter):
-                        image = t(image)
+                        if hasattr(t, 'p'):
+                            if np.random.rand() < t.p:
+                                image = t(image)
+                        else:
+                            image = t(image)
                     elif isinstance(t, transforms.RandomRotation):
-                        angle = random.uniform(t.degrees[0], t.degrees[1])
-                        image = F.rotate(image, angle)
-                        bboxes = rotate_bboxes(bboxes, angle, image.size)
+                        if isinstance(t.degrees, (list, tuple)):
+                            angle = random.uniform(t.degrees[0], t.degrees[1])
+                        else:
+                            angle = random.uniform(-t.degrees, t.degrees)
+                        if hasattr(t, 'p'):
+                            if np.random.rand() < t.p:
+                                image = F.rotate(image, angle)
+                                bboxes = rotate_bboxes(bboxes, angle, image.size)
+                        else:
+                            image = F.rotate(image, angle)
+                            bboxes = rotate_bboxes(bboxes, angle, image.size)
                     elif isinstance(t, RandomResizedCropFunctional):
-                        i, j, h, w = t.get_params(image, t.scale, t.ratio)
-                        image = F.resized_crop(image, i, j, h, w, size=t.size)
-                        bboxes = adjust_bboxes(bboxes, i, j, h, w, t.size, image.size)
+                        if hasattr(t, 'p'):
+                            if np.random.rand() < t.p:
+                                i, j, h, w = t.get_params(image, t.scale, t.ratio)
+                                image = F.resized_crop(image, i, j, h, w, size=t.size)
+                                bboxes = adjust_bboxes(bboxes, i, j, h, w, t.size, image.size)
+                        else:
+                            i, j, h, w = t.get_params(image, t.scale, t.ratio)
+                            image = F.resized_crop(image, i, j, h, w, size=t.size)
+                            bboxes = adjust_bboxes(bboxes, i, j, h, w, t.size, image.size)
                     elif isinstance(t, RandomAffineFunctional):
-                        params = t.get_params(image)
-                        image = F.affine(image, *params)
-                        bboxes = affine_bboxes(bboxes, params, image.size)
-                    elif (
-                        isinstance(t, transforms.RandomGrayscale)
-                        and np.random.rand() < t.p
-                    ):
-                        image = t(image)
+                        if hasattr(t, 'p'):
+                            if np.random.rand() < t.p:
+                                params = t.get_params(image)
+                                image = F.affine(image, *params)
+                                bboxes = affine_bboxes(bboxes, params, image.size)
+                        else:
+                            params = t.get_params(image)
+                            image = F.affine(image, *params)
+                            bboxes = affine_bboxes(bboxes, params, image.size)
+                    elif isinstance(t, transforms.RandomGrayscale):
+                        if np.random.rand() < t.p:
+                            image = t(image)
                     elif isinstance(t, transforms.GaussianBlur):
-                        image = t(image)
+                        if hasattr(t, 'p'):
+                            if np.random.rand() < t.p:
+                                image = t(image)
+                        else:
+                            image = t(image)
                 return image, bboxes
 
             def visualize_transformations(self, num_images=5):
@@ -438,7 +460,7 @@ class SatelliteImagePreprocessor:
                     _, _, _, image_id = self.__getitem__(idx)
                     image_ids.append(image_id)
                     subplot_titles.extend(
-                        [f"Original - {image_id}", f"transformed - {image_id}"]
+                        [f"Original - {image_id}", f"Transformed - {image_id}"]
                     )
 
                 fig = make_subplots(
@@ -544,7 +566,7 @@ class SatelliteImagePreprocessor:
                 fig.update_layout(
                     height=500 * num_rows,
                     width=1400,
-                    title_text="Original and transformed Images",
+                    title_text="Original and Transformed Images",
                     template="plotly_dark",
                 )
                 return fig
@@ -643,4 +665,4 @@ class SatelliteImagePreprocessor:
         transformed_geojson_path = f"{base_name}_transformed{ext}"
         transformed_gdf = transformed_gdf.set_crs("urn:ogc:def:crs:OGC:1.3:CRS84")
         transformed_gdf.to_file(transformed_geojson_path, driver="GeoJSON")
-        logging.info("transformed bounding boxes saved to %s", transformed_geojson_path)
+        logging.info("Transformed bounding boxes saved to %s", transformed_geojson_path)

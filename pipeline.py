@@ -31,78 +31,97 @@ def run_pipeline(
     enable_resize,
     resize_image_size,
     enable_horizontal_flip,
+    horizontal_flip_probability,
     enable_vertical_flip,
+    vertical_flip_probability,
     enable_color_jitter,
+    color_jitter_probability,
     brightness,
     contrast,
     saturation,
     hue,
     enable_rotation,
+    rotation_probability,
     rotation_degrees,
     enable_random_resized_crop,
+    random_resized_crop_probability,
     resized_crop_scale_min,
     resized_crop_scale_max,
     enable_random_affine,
+    random_affine_probability,
     affine_degrees,
     affine_translate,
     affine_scale,
     enable_random_grayscale,
+    random_grayscale_probability,
     enable_gaussian_blur,
+    gaussian_blur_probability,
     gaussian_blur_kernel,
     gaussian_blur_sigma,
 ):
-    # Define the image transformation transformations
+    # Define the image transformations
     transformations = []
 
     if enable_resize:
-        transformations.append(transforms.Resize((resize_image_size, resize_image_size)))
+        transformations.append(
+            transforms.Resize((resize_image_size, resize_image_size))
+        )
 
     if enable_horizontal_flip:
-        transformations.append(transforms.RandomHorizontalFlip())
+        transformations.append(
+            transforms.RandomHorizontalFlip(p=horizontal_flip_probability)
+        )
 
     if enable_vertical_flip:
-        transformations.append(transforms.RandomVerticalFlip())
+        transformations.append(
+            transforms.RandomVerticalFlip(p=vertical_flip_probability)
+        )
 
     if enable_color_jitter:
-        transformations.append(
-            transforms.ColorJitter(
-                brightness=brightness,
-                contrast=contrast,
-                saturation=saturation,
-                hue=hue,
-            )
+        color_jitter = transforms.ColorJitter(
+            brightness=brightness,
+            contrast=contrast,
+            saturation=saturation,
+            hue=hue,
         )
+        # Set a custom 'p' attribute to handle probability in preprocessor.py
+        color_jitter.p = color_jitter_probability
+        transformations.append(color_jitter)
 
     if enable_rotation:
-        transformations.append(transforms.RandomRotation(degrees=rotation_degrees))
+        random_rotation = transforms.RandomRotation(degrees=rotation_degrees)
+        random_rotation.p = rotation_probability
+        transformations.append(random_rotation)
 
     if enable_random_resized_crop:
-        transformations.append(
-            RandomResizedCropFunctional(
-                (resize_image_size, resize_image_size),
-                scale=(resized_crop_scale_min, resized_crop_scale_max),
-            )
+        random_resized_crop = RandomResizedCropFunctional(
+            (resize_image_size, resize_image_size),
+            scale=(resized_crop_scale_min, resized_crop_scale_max),
         )
+        random_resized_crop.p = random_resized_crop_probability
+        transformations.append(random_resized_crop)
 
     if enable_random_affine:
-        transformations.append(
-            RandomAffineFunctional(
-                degrees=affine_degrees,
-                translate=(affine_translate, affine_translate),
-                scale=(affine_scale, 1.0 / affine_scale),
-            )
+        random_affine = RandomAffineFunctional(
+            degrees=affine_degrees,
+            translate=(affine_translate, affine_translate),
+            scale=(affine_scale, 1.0 / affine_scale),
         )
+        random_affine.p = random_affine_probability
+        transformations.append(random_affine)
 
     if enable_random_grayscale:
-        transformations.append(transforms.RandomGrayscale(p=0.1))
+        transformations.append(
+            transforms.RandomGrayscale(p=random_grayscale_probability)
+        )
 
     if enable_gaussian_blur:
-        transformations.append(
-            transforms.GaussianBlur(
-                kernel_size=(gaussian_blur_kernel, gaussian_blur_kernel),
-                sigma=(gaussian_blur_sigma, gaussian_blur_sigma),
-            )
+        gaussian_blur = transforms.GaussianBlur(
+            kernel_size=(gaussian_blur_kernel, gaussian_blur_kernel),
+            sigma=(gaussian_blur_sigma, gaussian_blur_sigma),
         )
+        gaussian_blur.p = gaussian_blur_probability
+        transformations.append(gaussian_blur)
 
     transformations = transforms.Compose(transformations)
 

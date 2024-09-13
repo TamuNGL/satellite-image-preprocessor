@@ -180,7 +180,7 @@ def create_layout():
                                             html.Div(
                                                 [
                                                     dbc.Label(
-                                                        "transformed Images Output",
+                                                        "Transformed Images Output",
                                                         width=2,
                                                     ),
                                                     dbc.Col(
@@ -207,7 +207,7 @@ def create_layout():
                                             html.Div(
                                                 [
                                                     dbc.Label(
-                                                        "Number of transformed Images",
+                                                        "Number of Transformed Images",
                                                         width=2,
                                                     ),
                                                     dbc.Col(
@@ -247,9 +247,10 @@ def create_layout():
                                 ]
                             ),
                             html.Hr(),
-                            # Section 3: Transformations
+                            # Section 3: Transformation Settings
                             html.H3("Transformation Settings"),
-                            dbc.Form([
+                            dbc.Form(
+                                [
                                     # Enable resize switch
                                     dbc.Row(
                                         [
@@ -319,6 +320,32 @@ def create_layout():
                                         ],
                                         className="mb-3",
                                     ),
+                                    # Probability input for Horizontal Flip
+                                    dbc.Row(
+                                        [
+                                            html.Div(
+                                                [
+                                                    dbc.Label("Probability", width=2),
+                                                    dbc.Col(
+                                                        dbc.Input(
+                                                            id="horizontal-flip-probability",
+                                                            type="number",
+                                                            value=0.5,
+                                                            min=0,
+                                                            max=1,
+                                                            step=0.1,
+                                                            persistence=True,
+                                                            persistence_type="local",
+                                                        ),
+                                                        width=10,
+                                                    ),
+                                                ],
+                                                id="horizontal-flip-probability-container",
+                                                style={"display": "none"},
+                                            ),
+                                        ],
+                                        className="mb-3",
+                                    ),
                                     # Enable vertical flip switch
                                     dbc.Row(
                                         [
@@ -341,6 +368,32 @@ def create_layout():
                                         ],
                                         className="mb-3",
                                     ),
+                                    # Probability input for Vertical Flip
+                                    dbc.Row(
+                                        [
+                                            html.Div(
+                                                [
+                                                    dbc.Label("Probability", width=2),
+                                                    dbc.Col(
+                                                        dbc.Input(
+                                                            id="vertical-flip-probability",
+                                                            type="number",
+                                                            value=0.5,
+                                                            min=0,
+                                                            max=1,
+                                                            step=0.1,
+                                                            persistence=True,
+                                                            persistence_type="local",
+                                                        ),
+                                                        width=10,
+                                                    ),
+                                                ],
+                                                id="vertical-flip-probability-container",
+                                                style={"display": "none"},
+                                            ),
+                                        ],
+                                        className="mb-3",
+                                    ),
                                     # Enable ColorJitter switch
                                     dbc.Row(
                                         [
@@ -359,6 +412,32 @@ def create_layout():
                                                     html_for="enable-color-jitter",
                                                 ),
                                                 width=10,
+                                            ),
+                                        ],
+                                        className="mb-3",
+                                    ),
+                                    # Probability input for Color Jitter
+                                    dbc.Row(
+                                        [
+                                            html.Div(
+                                                [
+                                                    dbc.Label("Probability", width=2),
+                                                    dbc.Col(
+                                                        dbc.Input(
+                                                            id="color-jitter-probability",
+                                                            type="number",
+                                                            value=0.5,
+                                                            min=0,
+                                                            max=1,
+                                                            step=0.1,
+                                                            persistence=True,
+                                                            persistence_type="local",
+                                                        ),
+                                                        width=10,
+                                                    ),
+                                                ],
+                                                id="color-jitter-probability-container",
+                                                style={"display": "none"},
                                             ),
                                         ],
                                         className="mb-3",
@@ -481,6 +560,32 @@ def create_layout():
                                         ],
                                         className="mb-3",
                                     ),
+                                    # Probability input for Rotation
+                                    dbc.Row(
+                                        [
+                                            html.Div(
+                                                [
+                                                    dbc.Label("Probability", width=2),
+                                                    dbc.Col(
+                                                        dbc.Input(
+                                                            id="rotation-probability",
+                                                            type="number",
+                                                            value=0.5,
+                                                            min=0,
+                                                            max=1,
+                                                            step=0.1,
+                                                            persistence=True,
+                                                            persistence_type="local",
+                                                        ),
+                                                        width=10,
+                                                    ),
+                                                ],
+                                                id="rotation-probability-container",
+                                                style={"display": "none"},
+                                            ),
+                                        ],
+                                        className="mb-3",
+                                    ),
                                     # Rotation degrees input
                                     dbc.Row(
                                         [
@@ -528,6 +633,32 @@ def create_layout():
                                         ],
                                         className="mb-3",
                                     ),
+                                    # Probability input for Random Resized Crop
+                                    dbc.Row(
+                                        [
+                                            html.Div(
+                                                [
+                                                    dbc.Label("Probability", width=2),
+                                                    dbc.Col(
+                                                        dbc.Input(
+                                                            id="random-resized-crop-probability",
+                                                            type="number",
+                                                            value=0.5,
+                                                            min=0,
+                                                            max=1,
+                                                            step=0.1,
+                                                            persistence=True,
+                                                            persistence_type="local",
+                                                        ),
+                                                        width=10,
+                                                    ),
+                                                ],
+                                                id="random-resized-crop-probability-container",
+                                                style={"display": "none"},
+                                            ),
+                                        ],
+                                        className="mb-3",
+                                    ),
                                     # Random Resized Crop scale input
                                     dbc.Row(
                                         [
@@ -541,10 +672,10 @@ def create_layout():
                                                         dbc.Input(
                                                             id="resized-crop-scale-min",
                                                             type="number",
-                                                            value=0.9,
+                                                            value=0.8,
                                                             persistence=True,
                                                             persistence_type="local",
-                                                            step=0.1,
+                                                            step=0.01,
                                                         ),
                                                         width=10,
                                                     ),
@@ -570,7 +701,7 @@ def create_layout():
                                                             value=1.0,
                                                             persistence=True,
                                                             persistence_type="local",
-                                                            step=0.1,
+                                                            step=0.01,
                                                         ),
                                                         width=10,
                                                     ),
@@ -599,6 +730,32 @@ def create_layout():
                                                     html_for="enable-random-affine",
                                                 ),
                                                 width=10,
+                                            ),
+                                        ],
+                                        className="mb-3",
+                                    ),
+                                    # Probability input for Random Affine
+                                    dbc.Row(
+                                        [
+                                            html.Div(
+                                                [
+                                                    dbc.Label("Probability", width=2),
+                                                    dbc.Col(
+                                                        dbc.Input(
+                                                            id="random-affine-probability",
+                                                            type="number",
+                                                            value=0.5,
+                                                            min=0,
+                                                            max=1,
+                                                            step=0.1,
+                                                            persistence=True,
+                                                            persistence_type="local",
+                                                        ),
+                                                        width=10,
+                                                    ),
+                                                ],
+                                                id="random-affine-probability-container",
+                                                style={"display": "none"},
                                             ),
                                         ],
                                         className="mb-3",
@@ -700,6 +857,32 @@ def create_layout():
                                         ],
                                         className="mb-3",
                                     ),
+                                    # Probability input for Random Grayscale
+                                    dbc.Row(
+                                        [
+                                            html.Div(
+                                                [
+                                                    dbc.Label("Probability", width=2),
+                                                    dbc.Col(
+                                                        dbc.Input(
+                                                            id="random-grayscale-probability",
+                                                            type="number",
+                                                            value=0.1,
+                                                            min=0,
+                                                            max=1,
+                                                            step=0.1,
+                                                            persistence=True,
+                                                            persistence_type="local",
+                                                        ),
+                                                        width=10,
+                                                    ),
+                                                ],
+                                                id="random-grayscale-probability-container",
+                                                style={"display": "none"},
+                                            ),
+                                        ],
+                                        className="mb-3",
+                                    ),
                                     # Enable Gaussian Blur switch
                                     dbc.Row(
                                         [
@@ -718,6 +901,32 @@ def create_layout():
                                                     html_for="enable-gaussian-blur",
                                                 ),
                                                 width=10,
+                                            ),
+                                        ],
+                                        className="mb-3",
+                                    ),
+                                    # Probability input for Gaussian Blur
+                                    dbc.Row(
+                                        [
+                                            html.Div(
+                                                [
+                                                    dbc.Label("Probability", width=2),
+                                                    dbc.Col(
+                                                        dbc.Input(
+                                                            id="gaussian-blur-probability",
+                                                            type="number",
+                                                            value=0.5,
+                                                            min=0,
+                                                            max=1,
+                                                            step=0.1,
+                                                            persistence=True,
+                                                            persistence_type="local",
+                                                        ),
+                                                        width=10,
+                                                    ),
+                                                ],
+                                                id="gaussian-blur-probability-container",
+                                                style={"display": "none"},
                                             ),
                                         ],
                                         className="mb-3",
@@ -779,7 +988,8 @@ def create_layout():
                             html.Hr(),
                             # Section 4: Visualizations
                             html.H3("Visualizations"),
-                                dbc.Form([
+                            dbc.Form(
+                                [
                                     # Visualize image sample switch
                                     dbc.Row(
                                         [
@@ -955,36 +1165,33 @@ def create_layout():
                                         ],
                                         className="mb-3",
                                     ),
-                        ]
-                    ),
-                                    # Run pipeline button
-                                    dbc.Row(
-                                        [
-                                            dbc.Col(
-                                                dbc.Button(
-                                                    "Run Pipeline",
-                                                    id="run-pipeline",
-                                                    color="primary",
-                                                    className="mr-2",
-                                                ),
-                                                width={"size": 4, "offset": 4},
-                                            )
-                                        ],
-                                        className="text-center",
-                                    ),
-                                    # Loading output display
-                                    html.Div(
-                                        dcc.Loading(
-                                            id="loading-output",
-                                            children=[html.Div(id="pipeline-output")],
-                                            type="default",
-                                            color="black",
+                                ]
+                            ),
+                            # Run pipeline button
+                            dbc.Row(
+                                [
+                                    dbc.Col(
+                                        dbc.Button(
+                                            "Run Pipeline",
+                                            id="run-pipeline",
+                                            color="primary",
+                                            className="mr-2",
                                         ),
-                                        className="mt-4 d-flex justify-content-center",
-                                    ),
-                            #     ]
-                            # ),
-                        
+                                        width={"size": 4, "offset": 4},
+                                    )
+                                ],
+                                className="text-center",
+                            ),
+                            # Loading output display
+                            html.Div(
+                                dcc.Loading(
+                                    id="loading-output",
+                                    children=[html.Div(id="pipeline-output")],
+                                    type="default",
+                                    color="black",
+                                ),
+                                className="mt-4 d-flex justify-content-center",
+                            ),
                         ],
                         width=8,
                         className="mx-auto",
@@ -999,7 +1206,13 @@ def create_layout():
                         [
                             dcc.Loading(
                                 id="loading-image-sample-graph",
-                                children=[html.Div(dcc.Graph(id="image-graph"), style={"display": "none"}, id="image-sample-graph-div")],
+                                children=[
+                                    html.Div(
+                                        dcc.Graph(id="image-graph"),
+                                        style={"display": "none"},
+                                        id="image-sample-graph-div",
+                                    )
+                                ],
                                 type="cube",
                                 color="black",
                                 style={"display": "none"},
@@ -1012,8 +1225,8 @@ def create_layout():
                                             id="transformation-graph",
                                             style={"width": "100%"},
                                         ),
-                                        style={"display": "none"}, 
-                                        id="transformed-images-graph-div"
+                                        style={"display": "none"},
+                                        id="transformed-images-graph-div",
                                     )
                                 ],
                                 type="cube",
@@ -1023,7 +1236,11 @@ def create_layout():
                             dcc.Loading(
                                 id="loading-class-distribution-graph",
                                 children=[
-                                    html.Div(dcc.Graph(id="class-distribution-graph"), style={"display": "none"}, id="class_distribution-graph-div")
+                                    html.Div(
+                                        dcc.Graph(id="class-distribution-graph"),
+                                        style={"display": "none"},
+                                        id="class_distribution-graph-div",
+                                    )
                                 ],
                                 type="cube",
                                 color="black",
@@ -1031,7 +1248,6 @@ def create_layout():
                         ],
                         width=8,
                         className="d-flex flex-column align-items-center",
-                        
                     )
                 ],
                 justify="center",
