@@ -4,7 +4,7 @@ import plotly.express as px
 import geopandas as gpd
 from torchvision import transforms
 from image_transformations import RandomAffineFunctional, RandomResizedCropFunctional
-from preprocessor import SatelliteImagePreprocessor
+from preprocessor_old import SatelliteImagePreprocessor
 from constants import category_mapping
 from utilities import parse_contents
 import folium

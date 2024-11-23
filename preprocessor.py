@@ -1,3 +1,5 @@
+# preprocessor.py
+
 # Standard Library Imports
 import os  # Operating system interface
 import random  # Random operations
@@ -28,13 +30,10 @@ from image_transformations import (
 )  # Custom image transformation functions
 from constants import category_mapping  # Category mapping constants
 
-
-
 # Configure logging for the application
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
-
 
 class SatelliteImagePreprocessor:
     def __init__(
@@ -43,12 +42,15 @@ class SatelliteImagePreprocessor:
         image_dir,
         category_mapping,
         transformations,
-        image_size=(256, 256),
         crop_size=None,
         enable_cropping=False,
         crop_image_dir=None,
         save_dir=None,
         save_transformed=False,
+        batch_size=32,
+        mean=None,
+        std=None,
+        use_normalization=False
     ):
         # Initialize the preprocessor with various settings and paths
         self.geojson_path = geojson_path
@@ -56,19 +58,19 @@ class SatelliteImagePreprocessor:
         self.crop_image_dir = crop_image_dir
         self.category_mapping = category_mapping
         self.transformations = transformations
-        self.image_size = image_size
         self.crop_size = crop_size
         self.enable_cropping = enable_cropping
         self.save_dir = save_dir
         self.save_transformed = save_transformed
+        self.batch_size = batch_size
+        self.mean = mean
+        self.std = std
+        self.use_normalization = use_normalization
         self.gdf = None
         self.dataset = None
         self.dataloader = None
-        logging.info(
-            "Initialized SatelliteImagePreprocessor with image size %s and crop size %s",
-            image_size,
-            crop_size,
-        )
+
+        logging.info("Initialized SatelliteImagePreprocessor")
 
     def load_dataset(self):
         # Load the dataset from the geojson file
@@ -255,7 +257,7 @@ class SatelliteImagePreprocessor:
                         )
                         cropped_image = image.crop(crop_box)
 
-                        crop_image_id = f"{image_id[:-4]}_crop_{i}_{j}.tif"
+                        crop_image_id = f"{os.path.splitext(image_id)[0]}_crop_{i}_{j}.tif"
                         crop_image_path = os.path.join(
                             self.crop_image_dir, crop_image_id
                         )
@@ -293,16 +295,16 @@ class SatelliteImagePreprocessor:
                                                 ],
                                             )
                                         ),
-                                        "edited_by": row["edited_by"],
+                                        "edited_by": row.get("edited_by", ""),
                                         "cat_id": row["cat_id"],
                                         "class_name": row["class_name"],
                                         "type_id": row["type_id"],
-                                        "ingest_time": row["ingest_time"],
-                                        "index_right": row["index_right"],
+                                        "ingest_time": row.get("ingest_time", ""),
+                                        "index_right": row.get("index_right", 0),
                                         "image_id": crop_image_id,
-                                        "point_geom": row["point_geom"],
-                                        "feature_id": row["feature_id"],
-                                        "grid_file": row["grid_file"],
+                                        "point_geom": row.get("point_geom", ""),
+                                        "feature_id": row.get("feature_id", 0),
+                                        "grid_file": row.get("grid_file", ""),
                                     },
                                     "geometry": row["geometry"].__geo_interface__,
                                 }
@@ -329,6 +331,10 @@ class SatelliteImagePreprocessor:
         # Prepare the dataset for PyTorch DataLoader
         logging.info("Preparing dataset for PyTorch DataLoader")
 
+        if self.gdf is None:
+            logging.error("GeoDataFrame (self.gdf) is not loaded. Ensure that load_dataset() is called before prepare_dataset().")
+            raise ValueError("GeoDataFrame (self.gdf) is not loaded. Call load_dataset() and other preprocessing methods before prepare_dataset().")
+
         class SatelliteDataset(Dataset):
             def __init__(
                 self,
@@ -336,6 +342,9 @@ class SatelliteImagePreprocessor:
                 image_dir,
                 transformations=None,
                 load_image_func=None,
+                mean=None,
+                std=None,
+                use_normalization=False,
                 save_dir=None,
                 save_transformed=False,
             ):
@@ -346,8 +355,47 @@ class SatelliteImagePreprocessor:
                 self.save_dir = save_dir
                 self.save_transformed = save_transformed
                 self.to_tensor = transforms.ToTensor()
+                self.mean = mean
+                self.std = std
+
+                self.use_normalization = use_normalization
+                if self.use_normalization and mean and std:
+                    self.normalize = transforms.Normalize(mean=self.mean, std=self.std)
+                
                 if self.save_transformed and self.save_dir:
                     os.makedirs(self.save_dir, exist_ok=True)
+
+            def compute_mean_std(self):
+                logging.info("Calculating mean and standard deviation for normalization.")
+                
+                # Initialize accumulators for the sum and sum of squares of pixel values
+                pixel_sum = torch.zeros(3)
+                pixel_squared_sum = torch.zeros(3)
+                num_pixels = 0
+                
+                for idx in range(len(self.gdf["image_id"].unique())):
+                    image, _, _, _ = self.__getitem__(idx)
+                    
+                    # Get image as tensor (C, H, W)
+                    if not isinstance(image, torch.Tensor):
+                        image = self.to_tensor(image)
+                    
+                    # Accumulate sum of pixel values for each channel
+                    pixel_sum += image.sum([1, 2])
+                    pixel_squared_sum += (image ** 2).sum([1, 2])
+                    num_pixels += image.shape[1] * image.shape[2]
+                
+                # Compute mean and standard deviation
+                mean = pixel_sum / num_pixels
+                std = torch.sqrt(pixel_squared_sum / num_pixels - mean ** 2)
+                
+                logging.info(f"Computed mean: {mean}, std: {std}")
+                
+                # Store computed mean and std for normalization
+                self.mean = mean
+                self.std = std
+                return mean, std
+    
 
             def __len__(self):
                 return len(self.gdf["image_id"].unique())
@@ -364,9 +412,11 @@ class SatelliteImagePreprocessor:
                         image, bboxes = self.apply_transforms(image, bboxes)
                     if not isinstance(image, torch.Tensor):
                         image = self.to_tensor(image)
+                    
+                    if self.use_normalization and self.mean is not None and self.std is not None:
+                        image = transforms.Normalize(mean=self.mean, std=self.std)(image)
 
                     bboxes = torch.tensor(bboxes, dtype=torch.float32)
-
                     return image, bboxes, type_ids, image_id
                 except Exception as e:
                     logging.error("Error loading item at index %d: %s", idx, e)
@@ -436,15 +486,16 @@ class SatelliteImagePreprocessor:
                                 image = t(image)
                         else:
                             image = t(image)
+
                 return image, bboxes
 
             def visualize_transformations(self, num_images=5):
                 """
                 Visualize examples of transformations with original and transformed images side by side.
-                
+
                 Args:
                     num_images (int): Number of images to display.
-                
+
                 Returns:
                     fig: Plotly figure with original and transformed images.
                 """
@@ -520,7 +571,7 @@ class SatelliteImagePreprocessor:
                         fig.add_annotation(
                             x=bbox[0],
                             y=bbox[1],
-                            text=category_mapping[type_id],
+                            text=self.category_mapping.get(type_id, "Unknown"),
                             showarrow=False,
                             font=dict(color="white", size=10),
                             bgcolor="rgba(0, 0, 0, 0.4)",
@@ -571,41 +622,51 @@ class SatelliteImagePreprocessor:
                 )
                 return fig
 
-        logging.info("Dataset prepared successfully")
+        
         self.dataset = SatelliteDataset(
             self.gdf,
             self.image_dir,
             self.transformations,
             self.load_image,
+            self.mean, 
+            self.std,   
+            self.use_normalization,
             self.save_dir,
             self.save_transformed,
         )
+
+        if self.use_normalization and (self.mean is None or self.std is None):
+            # Calculate mean and std if not provided
+            self.dataset.compute_mean_std()
+            
+        logging.info("Dataset prepared successfully")
+
         return self.dataset
 
     def visualize_transformed_images(self, num_images=5):
         # Visualize a number of transformed images
-        # dataset = self.prepare_dataset()
+        if not self.dataset:
+            self.prepare_dataset()
         return self.dataset.visualize_transformations(num_images)
 
-    def create_dataloader(self, batch_size):
-        # Create a DataLoader for the dataset
-        logging.info("Creating DataLoader with batch size %d", batch_size)
-        dataset = self.prepare_dataset()
-        dataloader = DataLoader(
-            dataset, batch_size=batch_size, shuffle=True, collate_fn=self.collate_fn
+    def create_dataloader(self):
+        # Create a DataLoader for the dataset using the instance's batch_size
+        logging.info("Creating DataLoader with batch size %d", self.batch_size)
+        if not self.dataset:
+            self.prepare_dataset()
+        self.dataloader = DataLoader(
+            self.dataset, batch_size=self.batch_size, shuffle=True, collate_fn=self.collate_fn
         )
-        self.dataloader = dataloader
         logging.info("DataLoader created successfully")
-        return dataloader
-        
+        return self.dataloader
+
     def collate_fn(self, batch):
         """
         Custom collate function that resizes images and bounding boxes to the target size.
-        
+
         Args:
             batch: The batch of images, bboxes, etc.
-            image_size (tuple): Target size (height, width) to resize images and bboxes.
-        
+
         Returns:
             resized_images (Tensor): Stacked batch of resized images.
             resized_bboxes (list): List of resized bounding boxes.
@@ -621,7 +682,7 @@ class SatelliteImagePreprocessor:
         if not self.save_dir:
             logging.error("Save directory not specified.")
             return
-        
+
         num_saved = 0
         transformed_bboxes = []
         for idx in range(len(self.dataset)):

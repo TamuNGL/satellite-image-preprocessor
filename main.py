@@ -1,95 +1,714 @@
-from torchvision import transforms  # Data transformations for deep learning
-import logging  # Logging module
-import argparse  # Argument parsing
-from image_transformations import RandomAffineFunctional, RandomResizedCropFunctional  # Custom transformation functions
-from preprocessor import SatelliteImagePreprocessor  # Preprocessing class for satellite images
-from constants import category_mapping  # Category mapping constants
+# main.py
 
-# Set up logging
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, Query
+from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+import os
+from preprocessor import SatelliteImagePreprocessor, category_mapping
+from image_transformations import RandomAffineFunctional, RandomResizedCropFunctional
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from typing import Optional, List, Dict, Any
+import uvicorn
+import logging
+from torchvision import transforms
+import asyncio
+import aiofiles
+from PIL import Image
+import json
 
-def main(args):
-    # Extract arguments
-    geojson_path = args.geojson_path
-    image_dir = args.image_dir
-    crop_image_dir = args.crop_image_dir
-    save_dir = args.save_dir
+SERVER_DATA_DIR = "server_data"
+GEOJSON_DIR = os.path.join(SERVER_DATA_DIR, "geojson_files")
+IMAGE_DIR = os.path.join(SERVER_DATA_DIR, "image_samples")
+CROPPED_IMAGE_DIR = os.path.join(SERVER_DATA_DIR, "cropped_images")
+TRANSFORMED_IMAGE_DIR = os.path.join(SERVER_DATA_DIR, "transformed_images")
+STATIC_SAVE_DIR = os.path.join(SERVER_DATA_DIR, "static/save")
 
-    # Define image transformations
-    transformations = transforms.Compose([
-        transforms.Resize((args.image_size, args.image_size)),  # Resize images
-        transforms.RandomHorizontalFlip(),  # Random horizontal flip
-        transforms.RandomVerticalFlip(),  # Random vertical flip
-        transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.2),  # Color jitter
-        transforms.RandomRotation(degrees=30),  # Random rotation
-        RandomResizedCropFunctional((args.image_size, args.image_size), scale=(0.8, 1.0)),  # Custom random resized crop
-        RandomAffineFunctional(degrees=15, translate=(0.1, 0.1), scale=(0.8, 1.2)),  # Custom random affine transformation
-        transforms.RandomGrayscale(p=0.1),  # Convert to grayscale with probability 0.1
-        transforms.GaussianBlur(kernel_size=(5, 9), sigma=(0.1, 5)),  # Apply Gaussian blur
-    ])
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s"
+)
+logger = logging.getLogger(__name__)
 
-    # Create and run the preprocessing pipeline
-    pipeline = SatelliteImagePreprocessor(
-        geojson_path, image_dir, category_mapping, transformations, 
-        image_size=(args.image_size, args.image_size), 
-        crop_size=(args.crop_size, args.crop_size) if args.enable_cropping else None, 
-        enable_cropping=args.enable_cropping, 
-        crop_image_dir=crop_image_dir,
-        save_dir=save_dir,
-        save_transformed=args.save_transformed
-    )
-    pipeline.load_dataset().clean_data().extract_bounding_boxes().categorize_objects().crop_and_update()
+app = FastAPI(
+    title="Satellite Image Preprocessor API",
+    description="API for uploading and preprocessing satellite images.",
+    version="1.0.0"
+)
 
-    # Create DataLoader
-    dataloader = pipeline.create_dataloader(batch_size=args.batch_size)
+# Configure CORS to allow requests from your frontend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],  # Update with your frontend's URL
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-    # Visualize a sample image if visualization is enabled
-    if args.visualize_image_sample:
-        pipeline.visualize_sample(args.sample_image_id)
+directories = [
+    GEOJSON_DIR,
+    IMAGE_DIR,
+    CROPPED_IMAGE_DIR,
+    TRANSFORMED_IMAGE_DIR,
+    STATIC_SAVE_DIR,
+]
+for directory in directories:
+    os.makedirs(directory, exist_ok=True)
+    logger.info(f"Ensured directory exists: {directory}")
+
+# Mount static directories
+app.mount("/static/images", StaticFiles(directory=IMAGE_DIR), name="images")
+app.mount("/static/thumbnails", StaticFiles(directory=os.path.join(IMAGE_DIR, "thumbnails")), name="thumbnails")
+app.mount("/static/save", StaticFiles(directory="server_data/transformed_images"), name="save")
+app.mount("/static/geojson", StaticFiles(directory=GEOJSON_DIR), name="geojson")
+
+# Lock for thread-safe preprocessor updates
+# preprocessor_lock = threading.Lock()
+preprocessor_lock = asyncio.Lock()
+
+# Pydantic models for request bodies
+class TransformationConfig(BaseModel):
+    enabled: bool = Field(False, description="Whether the transformation is enabled")
+    probability: float = Field(0.5, ge=0.0, le=1.0, description="Probability of applying the transformation")
+    parameters: Optional[Dict[str, Any]] = Field(None, description="Additional parameters for the transformation")
+
+
+class Configuration(BaseModel):
+    image_dir: str = Field("server_data/image_samples", example="server_data/image_samples")
+    crop_image_dir: str = Field("server_data/cropped_images", example="server_data/cropped_images")
+    save_dir: str = Field("server_data/transformed_images", example="server_data/transformed_images")
+    batch_size: int = Field(32, ge=1, example=32)
+    enable_cropping: bool = Field(False, example=True)
+    crop_size: int = Field(256, ge=1, example=256)
+    enable_resize: bool = Field(False, example=True)
+    resize_image_size: int = Field(256, ge=1, example=256)
+    use_normalization: bool = Field(False, example=True)
+    # Transformation configurations
+    random_horizontal_flip: TransformationConfig = Field(default_factory=TransformationConfig)
+    random_vertical_flip: TransformationConfig = Field(default_factory=TransformationConfig)
+    color_jitter: TransformationConfig = Field(default_factory=TransformationConfig)
+    random_rotation: TransformationConfig = Field(default_factory=TransformationConfig)
+    random_resized_crop: TransformationConfig = Field(default_factory=TransformationConfig)
+    random_affine: TransformationConfig = Field(default_factory=TransformationConfig)
+    random_grayscale: TransformationConfig = Field(default_factory=TransformationConfig)
+    gaussian_blur: TransformationConfig = Field(default_factory=TransformationConfig)
+    # Saving transformed images
+    save_transformed: bool = Field(False, example=True)
+    num_transformed_images: int = Field(100, ge=1, example=100)
+    geojson_filename: Optional[str] = Field(None, description="Name of the GeoJSON file to use")
+
+
+# Initialize the preprocessor with default settings
+preprocessor = SatelliteImagePreprocessor(
+    geojson_path=None, 
+    image_dir=IMAGE_DIR,
+    category_mapping=category_mapping,
+    transformations=None,
+    crop_size=(256, 256),
+    enable_cropping=False,
+    crop_image_dir=CROPPED_IMAGE_DIR,
+    save_dir=TRANSFORMED_IMAGE_DIR,
+    save_transformed=False,
+    batch_size=32,
+    mean=None,
+    std=None,
+    use_normalization=False
+)
+
+
+@app.get("/uploaded-images/", summary="Get list of uploaded images")
+async def get_uploaded_images(
+    page: int = 1,
+    page_size: int = 20,
+    search: Optional[str] = None
+):
+    """
+    Return a paginated list of uploaded images with additional image information.
+    """
+    try:
+        image_dir = preprocessor.image_dir
+        all_image_files = os.listdir(image_dir)
+        # Filter out non-image files
+        image_files = [f for f in all_image_files if f.lower().endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff'))]
+        if search:
+            image_files = [f for f in image_files if search.lower() in f.lower()]
+        # Implement pagination
+        total_images = len(image_files)
+        start = (page - 1) * page_size
+        end = start + page_size
+        paginated_images = image_files[start:end]
+        images = []
+        for filename in paginated_images:
+            file_path = os.path.join(image_dir, filename)
+            file_size = os.path.getsize(file_path)
+            file_modified_time = os.path.getmtime(file_path)
+            image_url = f"http://localhost:8000/static/images/{filename}"
+            thumbnail_url = f"http://localhost:8000/static/thumbnails/{filename}"
+            images.append({
+                "filename": filename,
+                "image_url": image_url,
+                "thumbnail_url": thumbnail_url,
+                "file_size": file_size,
+                "file_modified_time": file_modified_time
+            })
+        return {
+            "images": images,
+            "total": total_images,
+            "page": page,
+            "page_size": page_size
+        }
+    except Exception as e:
+        logger.error(f"Error retrieving uploaded images: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
     
-    # Visualize transformed images if enabled
-    if args.visualize_transformations:
-        pipeline.visualize_transformed_images(args.num_transformed_visualizations)
 
-    # Save transformed data if save_transformed is True
-    if args.save_transformed:
-        pipeline.save_transformed_data(args.num_transformed_images)
-
-
+@app.delete("/delete-image/{image_name}", summary="Delete an uploaded image")
+async def delete_image(image_name: str):
+    """
+    Delete an uploaded image by name.
+    """
+    try:
+        image_dir = preprocessor.image_dir
+        image_path = os.path.join(image_dir, image_name)
+        if os.path.exists(image_path):
+            os.remove(image_path)
+            logger.info(f"Image {image_name} deleted.")
+            return {"message": f"Image {image_name} deleted successfully."}
+        else:
+            raise HTTPException(status_code=404, detail="Image not found.")
+    except Exception as e:
+        logger.error(f"Error deleting image: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
     
-    # Fetch and log a batch of data
-    images, bboxes = next(iter(dataloader))
-    logging.info(f"Image shape: {images.shape}, Number of bounding boxes: {len(bboxes)}")
 
+# Endpoint to configure the preprocessor
+@app.post("/configure/", summary="Configure the preprocessor")
+async def configure_preprocessor(config: Configuration):
+    """
+    Configure directories, batch size, and transformations for the preprocessor.
+    """
+    try:
+        async with preprocessor_lock:
+            # Update directories and other settings
+            preprocessor.image_dir = config.image_dir
+            preprocessor.crop_image_dir = config.crop_image_dir
+            preprocessor.save_dir = config.save_dir
+            preprocessor.batch_size = config.batch_size
+            preprocessor.enable_cropping = config.enable_cropping
+            preprocessor.crop_size = (config.crop_size, config.crop_size)
+            preprocessor.save_transformed = config.save_transformed
+            # Update normalization settings
+            preprocessor.use_normalization = config.use_normalization
+
+            if config.geojson_filename:
+                geojson_path = os.path.join(GEOJSON_DIR, config.geojson_filename)
+                if not os.path.exists(geojson_path):
+                    raise HTTPException(status_code=404, detail="GeoJSON file not found.")
+                preprocessor.geojson_path = geojson_path
+
+            # Build transformations
+            transformations = build_transformations(config)
+            preprocessor.transformations = transformations
+
+            # Update directories
+            os.makedirs(preprocessor.image_dir, exist_ok=True)
+            os.makedirs(preprocessor.crop_image_dir, exist_ok=True)
+            os.makedirs(preprocessor.save_dir, exist_ok=True)
+            logger.info("Preprocessor directories and settings configured and ensured.")
+        
+        logger.info("Preprocessor configuration updated successfully.")
+        return {"status": "Configuration updated successfully."}
+    except HTTPException as he:
+        raise he
+    except Exception as e:
+        logger.error(f"Error configuring preprocessor: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to update configuration: {str(e)}")
+
+# In-memory status tracking
+processing_status = {
+    "status": "Idle",
+    "progress": "0%"
+}
+
+
+
+class TransformationProbability(BaseModel):
+    p: float = Field(..., ge=0.0, le=1.0, example=0.5)
+
+# Helper function to build transformations based on configuration
+def build_transformations(config: Configuration) -> Optional[transforms.Compose]:
+    transform_list = []
+    
+    # Random Horizontal Flip
+    if config.random_horizontal_flip.enabled:
+        transform_list.append(
+            transforms.RandomHorizontalFlip(p=config.random_horizontal_flip.probability)
+        )
+    
+    # Random Vertical Flip
+    if config.random_vertical_flip.enabled:
+        transform_list.append(
+            transforms.RandomVerticalFlip(p=config.random_vertical_flip.probability)
+        )
+    
+    # Color Jitter
+    if config.color_jitter.enabled:
+        params = config.color_jitter.parameters or {}
+        transform_list.append(
+            transforms.ColorJitter(
+                brightness=params.get("brightness", 0.2),
+                contrast=params.get("contrast", 0.2),
+                saturation=params.get("saturation", 0.2),
+                hue=params.get("hue", 0.1)
+            )
+        )
+    
+    # Random Rotation with Probability
+    if config.random_rotation.enabled:
+        params = config.random_rotation.parameters or {}
+        # degrees = params.get("degrees", 45)
+        min_degree = params.get("min_degree", -45.0)
+        max_degree = params.get("max_degree", 45.0)
+        random_rotation = transforms.RandomRotation(degrees=(min_degree, max_degree))
+        random_rotation.p = config.random_rotation.probability
+        transform_list.append(random_rotation)
+    
+    # Random Resized Crop with Probability
+    if config.random_resized_crop.enabled:
+        params = config.random_resized_crop.parameters or {}
+        size = (params.get("size", config.resize_image_size), params.get("size", config.resize_image_size))
+        scale = params.get("scale", [0.08, 1.0])
+        ratio = params.get("ratio", [3/4, 4/3])
+        random_resized_crop = RandomResizedCropFunctional(size=size, scale=scale, ratio=ratio)
+        random_resized_crop.p = config.random_resized_crop.probability
+        transform_list.append(random_resized_crop)
+    
+    # Random Affine with Probability
+    if config.random_affine.enabled:
+        params = config.random_affine.parameters or {}
+        degrees = params.get("degrees", 30)
+        translate = params.get("translate", (0.1, 0.1))
+        scale = params.get("scale", (1.0, 1.0))
+        random_affine = RandomAffineFunctional(degrees=degrees, translate=translate, scale=scale)
+        random_affine.p = config.random_affine.probability
+        transform_list.append(random_affine)
+    
+    # Random Grayscale
+    if config.random_grayscale.enabled:
+        transform_list.append(
+            transforms.RandomGrayscale(p=config.random_grayscale.probability)
+        )
+    
+    # Gaussian Blur with Probability
+    if config.gaussian_blur.enabled:
+        params = config.gaussian_blur.parameters or {}
+        kernel_size = params.get("kernel_size", 5)
+        sigma = params.get("sigma", 0.5)
+        random_gaussian_blur = transforms.GaussianBlur(kernel_size=kernel_size, sigma=sigma)
+        random_gaussian_blur.p = config.gaussian_blur.probability
+        transform_list.append(random_gaussian_blur)
+    
+    if transform_list:
+        return transforms.Compose(transform_list)
+    return None
+
+# Endpoint to upload GeoJSON file
+@app.post("/upload-geojson/", summary="Upload a GeoJSON file")
+async def upload_geojson(file: UploadFile = File(...)):
+    """
+    Upload a GeoJSON file containing geographical data.
+    """
+    try:
+        if not file.filename.endswith(".geojson"):
+            logger.warning(f"Invalid file type uploaded: {file.filename}")
+            raise HTTPException(
+                status_code=400, detail="Invalid file type. Only .geojson files are allowed."
+            )
+
+        file_location = os.path.join(GEOJSON_DIR, file.filename)
+        async with aiofiles.open(file_location, "wb") as file_object:
+            while content := await file.read(1024):
+                await file_object.write(content)
+
+        logger.info(f"GeoJSON file uploaded and saved to {file_location}")
+        return {"info": f"File '{file.filename}' successfully uploaded."}
+    except Exception as e:
+        logger.error(f"Error uploading GeoJSON: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to upload GeoJSON: {str(e)}")
+
+@app.get("/uploaded-geojson/", summary="Get list of uploaded GeoJSON files")
+async def get_uploaded_geojson(
+    page: int = 1,
+    page_size: int = 20,
+    search: Optional[str] = None
+):
+    """
+    Return a paginated list of uploaded GeoJSON files.
+    """
+    try:
+        all_files = os.listdir(GEOJSON_DIR)
+        geojson_files = [f for f in all_files if f.endswith('.geojson')]
+        if search:
+            geojson_files = [f for f in geojson_files if search.lower() in f.lower()]
+        total_files = len(geojson_files)
+        start = (page - 1) * page_size
+        end = start + page_size
+        paginated_files = geojson_files[start:end]
+        files_info = []
+        for filename in paginated_files:
+            file_path = os.path.join(GEOJSON_DIR, filename)
+            file_size = os.path.getsize(file_path)
+            file_modified_time = os.path.getmtime(file_path)
+            files_info.append({
+                "filename": filename,
+                "file_size": file_size,
+                "file_modified_time": file_modified_time
+            })
+        return {
+            "files": files_info,
+            "total": total_files,
+            "page": page,
+            "page_size": page_size
+        }
+    except Exception as e:
+        logger.error(f"Error retrieving uploaded GeoJSON files: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    
+@app.get("/geojson-files/", summary="Get list of uploaded GeoJSON files")
+async def get_geojson_files():
+    """
+    Return a list of uploaded GeoJSON files.
+    """
+    try:
+        files = [
+            f for f in os.listdir(GEOJSON_DIR)
+            if os.path.isfile(os.path.join(GEOJSON_DIR, f)) and f.endswith('.geojson')
+        ]
+        return {"files": files}
+    except Exception as e:
+        logger.error(f"Error retrieving GeoJSON files: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    
+
+@app.get("/geojson-files/{filename}", summary="Get GeoJSON file content")
+async def get_geojson_file_content(filename: str):
+    """
+    Return the content of a specific GeoJSON file.
+    """
+    try:
+        file_path = os.path.join(GEOJSON_DIR, filename)
+        if not os.path.exists(file_path):
+            raise HTTPException(status_code=404, detail="File not found.")
+
+        async with aiofiles.open(file_path, 'r') as f:
+            content = await f.read()
+        return JSONResponse(content=json.loads(content))
+    except Exception as e:
+        logger.error(f"Error retrieving GeoJSON file content: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/delete-geojson/{filename}", summary="Delete an uploaded GeoJSON file")
+async def delete_geojson_file(filename: str):
+    """
+    Delete an uploaded GeoJSON file by name.
+    """
+    try:
+        file_path = os.path.join(GEOJSON_DIR, filename)
+        if os.path.exists(file_path):
+            os.remove(file_path)
+            logger.info(f"GeoJSON file {filename} deleted.")
+            return {"message": f"File '{filename}' successfully deleted."}
+        else:
+            raise HTTPException(status_code=404, detail="File not found.")
+    except Exception as e:
+        logger.error(f"Error deleting GeoJSON file: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    
+
+class UploadImagesResponse(BaseModel):
+    uploaded_files: List[str]
+
+@app.post("/upload-images/", response_model=UploadImagesResponse, summary="Upload satellite images")
+async def upload_images(files: List[UploadFile] = File(...)):
+    saved_files = []
+    try:
+        async with preprocessor_lock:
+            # Ensure the image directory exists
+            os.makedirs(preprocessor.image_dir, exist_ok=True)
+            thumbnail_dir = os.path.join(preprocessor.image_dir, 'thumbnails')
+            os.makedirs(thumbnail_dir, exist_ok=True)
+
+            for file in files:
+                if not file.filename.lower().endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff')):
+                    logger.warning(f"Invalid file type for image upload: {file.filename}")
+                    continue  # Skip invalid files
+
+                file_location = os.path.join(preprocessor.image_dir, file.filename)
+
+                # Save the original image
+                async with aiofiles.open(file_location, "wb") as file_object:
+                    while True:
+                        chunk = await file.read(1024)
+                        if not chunk:
+                            break
+                        await file_object.write(chunk)
+
+                # Create a thumbnail
+                image = Image.open(file_location)
+                image.thumbnail((128, 128))
+                thumbnail_path = os.path.join(thumbnail_dir, file.filename)
+                image.save(thumbnail_path)
+
+                saved_files.append(file.filename)
+                logger.info(f"Image {file.filename} uploaded and saved to {file_location}")
+
+        logger.info("Images uploaded successfully, preparing response.")
+        return {"uploaded_files": saved_files}
+    except HTTPException as he:
+        raise he
+    except Exception as e:
+        logger.error(f"Error uploading images: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to upload images: {str(e)}")
+
+# Endpoint to retrieve image data along with bounding boxes
+@app.get("/get-image-data/{image_id}/", summary="Get image data and bounding boxes")
+async def get_image_data(image_id: str, geojson_filename: str):
+    """
+    Retrieve the URL of the image and its associated bounding boxes.
+    """
+    try:
+        async with preprocessor_lock:
+            # Set the geojson_path based on the selected file
+            geojson_path = os.path.join(GEOJSON_DIR, geojson_filename)
+            if not os.path.exists(geojson_path):
+                logger.warning(f"GeoJSON file not found: {geojson_filename}")
+                raise HTTPException(status_code=404, detail="GeoJSON file not found.")
+            preprocessor.geojson_path = geojson_path
+
+            # Load dataset if not already loaded or if geojson_path has changed
+            if preprocessor.gdf is None or preprocessor.geojson_path != geojson_path:
+                preprocessor.load_dataset()
+                logger.info("Dataset loaded with selected GeoJSON file.")
+
+            # Validate image existence
+            image_path = os.path.join(preprocessor.image_dir, image_id)
+            if not os.path.exists(image_path):
+                logger.warning(f"Image not found: {image_id}")
+                raise HTTPException(status_code=404, detail="Image not found.")
+
+            # Construct image URL
+            image_url = f"http://localhost:8000/static/images/{image_id}"
+
+            # Retrieve bounding boxes
+            bboxes_df = preprocessor.gdf[preprocessor.gdf["image_id"] == image_id]
+            if bboxes_df.empty:
+                logger.warning(f"No bounding boxes found for image: {image_id}")
+                bboxes = []
+            else:
+                bboxes = bboxes_df[["xmin", "ymin", "xmax", "ymax", "class_name"]].to_dict(orient="records")
+
+        logger.info(f"Retrieved data for image: {image_id}")
+        return {"image_url": image_url, "bboxes": bboxes}
+    except HTTPException as he:
+        raise he
+    except Exception as e:
+        logger.error(f"Error retrieving image data: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+# Endpoint to retrieve sample transformation data
+@app.get("/get-transformations-data/", summary="Get sample transformed images data")
+async def get_transformations_data():
+    """
+    Fetch a sample of transformed images along with their original counterparts.
+    """
+    try:
+        async with preprocessor_lock:
+            # Load dataset if not already loaded
+            if preprocessor.gdf is None:
+                preprocessor.load_dataset()
+                logger.info("Dataset loaded.")
+
+            # Filter transformed images
+            transformed_gdf = preprocessor.gdf[preprocessor.gdf["image_id"].str.startswith("transformed_")]
+            sample_size = min(5, len(transformed_gdf))
+            sample = transformed_gdf.sample(n=sample_size) if sample_size > 0 else transformed_gdf
+
+            data = []
+            for _, row in sample.iterrows():
+                original_image_id = row["image_id"].replace("transformed_", "")
+                original_image_path = os.path.join(preprocessor.image_dir, original_image_id)
+                transformed_image_path = os.path.join(preprocessor.save_dir, row["image_id"])
+
+                if not os.path.exists(original_image_path) or not os.path.exists(transformed_image_path):
+                    logger.warning(f"Missing original or transformed image for {row['image_id']}")
+                    continue
+
+                original_image_url = f"http://localhost:8000/static/images/{original_image_id}"
+                transformed_image_url = f"http://localhost:8000/static/save/{row['image_id']}"
+
+                data.append({
+                    "original_image_url": original_image_url,
+                    "transformed_image_url": transformed_image_url,
+                })
+        
+        logger.info("Retrieved transformation data.")
+        return data
+    except Exception as e:
+        logger.error(f"Error retrieving transformations data: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+# Endpoint to get class distribution
+@app.get("/get-class-distribution/", summary="Get class distribution of objects")
+async def get_class_distribution():
+    """
+    Retrieve the distribution count of each class present in the dataset.
+    """
+    try:
+        async with preprocessor_lock:
+            if preprocessor.gdf is None:
+                preprocessor.load_dataset()
+                logger.info("Dataset loaded.")
+
+            distribution = preprocessor.gdf["class_name"].value_counts().reset_index()
+            distribution.columns = ["class_name", "count"]
+            distribution_dict = distribution.to_dict(orient="records")
+        
+        logger.info("Retrieved class distribution.")
+        return distribution_dict
+    except Exception as e:
+        logger.error(f"Error retrieving class distribution: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+# Endpoint to get geographical data for mapping
+@app.get("/get-geo-data/", summary="Get geographical data for map visualization")
+async def get_geo_data():
+    """
+    Retrieve geographical coordinates and class names for mapping.
+    """
+    try:
+        async with preprocessor_lock:
+            if preprocessor.gdf is None:
+                preprocessor.load_dataset()
+                logger.info("Dataset loaded.")
+
+            geo_data = preprocessor.gdf[["latitude", "longitude", "class_name"]].dropna().to_dict(orient="records")
+        
+        logger.info("Retrieved geographical data.")
+        return geo_data
+    except Exception as e:
+        logger.error(f"Error retrieving geographical data: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+# Background task for preprocessing
+async def preprocess_images():
+    """
+    Function to perform the preprocessing steps. This runs in the background.
+    """
+    try:
+        async with preprocessor_lock:
+            processing_status["status"] = "Running"
+            processing_status["progress"] = "0%"
+            logger.info("Preprocessing started.")
+
+            # Step 1: Load dataset
+            preprocessor.load_dataset()
+            processing_status["progress"] = "10%"
+            # logger.info("Dataset loaded.")
+
+            # Step 2: Clean data
+            preprocessor.clean_data()
+            processing_status["progress"] = "30%"
+            # logger.info("Data cleaned.")
+
+            # Step 3: Extract bounding boxes
+            preprocessor.extract_bounding_boxes()
+            processing_status["progress"] = "50%"
+            # logger.info("Bounding boxes extracted.")
+
+            # Step 4: Categorize objects
+            preprocessor.categorize_objects()
+            processing_status["progress"] = "60%"
+            # logger.info("Objects categorized.")
+
+            # Step 5: Crop and update (if enabled)
+            if preprocessor.enable_cropping:
+                preprocessor.crop_and_update()
+                processing_status["progress"] = "70%"
+                # logger.info("Images cropped and GeoDataFrame updated.")
+            # else:
+                # logger.info("Cropping is disabled. Skipping cropping step.")
+
+            # Step 6: Prepare dataset
+            preprocessor.prepare_dataset()
+            processing_status["progress"] = "80%"
+            # logger.info("Dataset prepared.")
+
+            # Step 7: Create DataLoader
+            preprocessor.create_dataloader()
+            processing_status["progress"] = "85%"
+            # logger.info("DataLoader created.")
+
+            # Step 8: Save transformed data (if enabled)
+            if preprocessor.save_transformed:
+                preprocessor.save_transformed_data(num_transformed_images=preprocessor.batch_size)  # Adjust as needed
+                processing_status["progress"] = "95%"
+                # logger.info("Transformed data saved.")
+            # else:
+            #     logger.info("Saving transformed images is disabled.")
+
+            # Final Step: Update status
+            processing_status["status"] = "Completed"
+            processing_status["progress"] = "100%"
+            logger.info("Preprocessing completed successfully.")
+    except Exception as e:
+        async with preprocessor_lock:
+            processing_status["status"] = "Failed"
+            processing_status["progress"] = "Error"
+        logger.error(f"Preprocessing failed: {e}")
+
+# Endpoint to run preprocessing (as a background task)
+@app.post("/run-preprocessing/", summary="Run the preprocessing pipeline")
+async def run_preprocessing(background_tasks: BackgroundTasks):
+    """
+    Trigger the preprocessing pipeline. Runs as a background task.
+    """
+    try:
+        async with preprocessor_lock:
+            if processing_status["status"] == "Running":
+                logger.warning("Preprocessing is already running.")
+                raise HTTPException(status_code=400, detail="Preprocessing is already running.")
+        
+        background_tasks.add_task(preprocess_images)
+        logger.info("Preprocessing task has been started in the background.")
+        return {"status": "Preprocessing started."}
+    except HTTPException as he:
+        raise he
+    except Exception as e:
+        logger.error(f"Error starting preprocessing: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to start preprocessing: {str(e)}")
+
+# Endpoint to get current status
+@app.get("/status/", summary="Get current processing status")
+async def get_status():
+    """
+    Retrieve the current status and progress of the preprocessing pipeline.
+    """
+    try:
+        logger.info("Status requested.")
+        return processing_status
+    except Exception as e:
+        logger.error(f"Error retrieving status: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+# Root endpoint
+@app.get("/", summary="API Root")
+def read_root():
+    """
+    Root endpoint providing basic information about the API.
+    """
+    return {"message": "Welcome to the Satellite Image Preprocessor API"}
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Satellite Image Preprocessor")
-
-    # Define command line arguments
-    parser.add_argument("--geojson_path", type=str, required=True, help="Path to the geojson file used as an input")
-    parser.add_argument("--image_dir", type=str, required=True, help="Directory containing images used as an input")
-    parser.add_argument("--crop_image_dir", type=str, required=False, help="Directory to save cropped images, required if cropping is enabled")
-    parser.add_argument("--save_dir", type=str, required=False, help="Directory to save transformed images")
-    parser.add_argument("--image_size", type=int, default=500, help="Size to which images are resized in transformation and creation of DataLoader (batches)")
-    parser.add_argument("--crop_size", type=int, default=500, help="Size of the cropped images")
-    parser.add_argument("--batch_size", type=int, default=16, help="Batch size for DataLoader")
-    parser.add_argument("--sample_image_id", type=str, required=False, help="ID of the sample image to visualize")
-    parser.add_argument("--enable_cropping", action='store_true', help="Enable cropping of images")
-    parser.add_argument("--visualize_image_sample", action='store_true', help="Enable visualization of a sample image")
-    parser.add_argument("--visualize_transformations", action='store_true', help="Enable visualization of examples of transformations")
-    parser.add_argument("--num_transformed_visualizations", type=int, default=5, help="Number of transformed images to visualize")
-    parser.add_argument("--save_transformed", action='store_true', help="Save transformed images")
-    parser.add_argument("--num_transformed_images", type=int, default=5, help="Number of transformed images to save")
-
-    # Parse arguments
-    args = parser.parse_args()
-
-    # Check for required arguments when options are enabled
-    if args.enable_cropping and not args.crop_image_dir:
-        parser.error("--crop_image_dir is required when --enable_cropping is set")
-    
-    if args.save_transformed and not args.save_dir:
-        parser.error("--save_dir is required when --save_transformed is set")
-
-    # Run the main function
-    main(args)
+    uvicorn.run(app, host="0.0.0.0", port=8000)
