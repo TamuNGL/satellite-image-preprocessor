@@ -20,8 +20,8 @@ import json
 DATA_DIR = "data"
 GEOJSON_DIR = os.path.join(DATA_DIR, "geojson_files")
 IMAGE_DIR = os.path.join(DATA_DIR, "images")
-CROPPED_IMAGE_DIR = os.path.join(DATA_DIR, "cropped_images")
-TRANSFORMED_IMAGE_DIR = os.path.join(DATA_DIR, "transformed_images")
+CROPPED_IMAGE_DIR = os.path.join(DATA_DIR, "preprocessed_images")
+TRANSFORMED_IMAGE_DIR = os.path.join(DATA_DIR, "preprocessed_images")
 STATIC_SAVE_DIR = os.path.join(DATA_DIR, "static/save")
 
 # Configure logging
@@ -60,8 +60,9 @@ for directory in directories:
 # Mount static directories
 app.mount("/static/images", StaticFiles(directory=IMAGE_DIR), name="images")
 app.mount("/static/thumbnails", StaticFiles(directory=os.path.join(IMAGE_DIR, "thumbnails")), name="thumbnails")
-app.mount("/static/save", StaticFiles(directory="data/transformed_images"), name="save")
+app.mount("/static/save", StaticFiles(directory="data/preprocessed_images"), name="save")
 app.mount("/static/geojson", StaticFiles(directory=GEOJSON_DIR), name="geojson")
+app.mount("/static/preprocessed-images", StaticFiles(directory=TRANSFORMED_IMAGE_DIR), name="preprocessed-images")
 
 # Lock for thread-safe preprocessor updates
 # preprocessor_lock = threading.Lock()
@@ -76,8 +77,8 @@ class TransformationConfig(BaseModel):
 
 class Configuration(BaseModel):
     # image_dir: str = Field("data/images", example="data/images")
-    # crop_image_dir: str = Field("data/cropped_images", example="data/cropped_images")
-    # save_dir: str = Field("data/transformed_images", example="data/transformed_images")
+    # crop_image_dir: str = Field("data/preprocessed_images", example="data/preprocessed_images")
+    # save_dir: str = Field("data/preprocessed_images", example="data/preprocessed_images")
     batch_size: int = Field(32, ge=1, example=32)
     enable_cropping: bool = Field(False, example=True)
     crop_size: int = Field(256, ge=1, example=256)
@@ -93,9 +94,6 @@ class Configuration(BaseModel):
     random_affine: TransformationConfig = Field(default_factory=TransformationConfig)
     random_grayscale: TransformationConfig = Field(default_factory=TransformationConfig)
     gaussian_blur: TransformationConfig = Field(default_factory=TransformationConfig)
-    # Saving transformed images
-    save_transformed: bool = Field(False, example=True)
-    num_transformed_images: int = Field(100, ge=1, example=100)
     geojson_filename: Optional[str] = Field(None, description="Name of the GeoJSON file to use")
 
 
@@ -109,7 +107,6 @@ preprocessor = SatelliteImagePreprocessor(
     enable_cropping=False,
     crop_image_dir=CROPPED_IMAGE_DIR,
     save_dir=TRANSFORMED_IMAGE_DIR,
-    save_transformed=False,
     batch_size=32,
     mean=None,
     std=None,
@@ -197,7 +194,7 @@ async def configure_preprocessor(config: Configuration):
             preprocessor.batch_size = config.batch_size
             preprocessor.enable_cropping = config.enable_cropping
             preprocessor.crop_size = (config.crop_size, config.crop_size)
-            preprocessor.save_transformed = config.save_transformed
+            # preprocessor.save_transformed = config.save_transformed
             # Update normalization settings
             preprocessor.use_normalization = config.use_normalization
 
@@ -652,7 +649,7 @@ async def preprocess_images():
 
             # Step 8: Save transformed data (if enabled)
             if preprocessor.save_transformed:
-                preprocessor.save_transformed_data(num_transformed_images=preprocessor.batch_size)  # Adjust as needed
+                preprocessor.save_transformed_data(num_preprocessed_images=preprocessor.batch_size)  # Adjust as needed
                 processing_status["progress"] = "95%"
                 # logger.info("Transformed data saved.")
             # else:
@@ -705,6 +702,32 @@ async def get_status():
     except Exception as e:
         logger.error(f"Error retrieving status: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+# Endpoint to get list of preprocessed images
+@app.get("/preprocessed-images/", summary="Get list of preprocessed images")
+async def get_preprocessed_images(
+    page: int = 1,
+    page_size: int = 20,
+    search: Optional[str] = None
+):
+    files = []
+    for filename in os.listdir(TRANSFORMED_IMAGE_DIR):
+        if filename.lower().endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff')):
+            if search and search.lower() not in filename.lower():
+                continue
+            file_path = os.path.join(TRANSFORMED_IMAGE_DIR, filename)
+            stat = os.stat(file_path)
+            files.append({
+                "filename": filename,
+                "image_url": f"/static/preprocessed-images/{filename}",
+                "file_size": stat.st_size,
+                "file_modified_time": int(stat.st_mtime)
+            })
+    total = len(files)
+    start = (page - 1) * page_size
+    end = start + page_size
+    files = files[start:end]
+    return {"images": files, "total": total}
 
 # Root endpoint
 @app.get("/", summary="API Root")
