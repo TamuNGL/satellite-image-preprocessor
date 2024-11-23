@@ -17,12 +17,12 @@ import aiofiles
 from PIL import Image
 import json
 
-SERVER_DATA_DIR = "server_data"
-GEOJSON_DIR = os.path.join(SERVER_DATA_DIR, "geojson_files")
-IMAGE_DIR = os.path.join(SERVER_DATA_DIR, "image_samples")
-CROPPED_IMAGE_DIR = os.path.join(SERVER_DATA_DIR, "cropped_images")
-TRANSFORMED_IMAGE_DIR = os.path.join(SERVER_DATA_DIR, "transformed_images")
-STATIC_SAVE_DIR = os.path.join(SERVER_DATA_DIR, "static/save")
+DATA_DIR = "data"
+GEOJSON_DIR = os.path.join(DATA_DIR, "geojson_files")
+IMAGE_DIR = os.path.join(DATA_DIR, "images")
+CROPPED_IMAGE_DIR = os.path.join(DATA_DIR, "cropped_images")
+TRANSFORMED_IMAGE_DIR = os.path.join(DATA_DIR, "transformed_images")
+STATIC_SAVE_DIR = os.path.join(DATA_DIR, "static/save")
 
 # Configure logging
 logging.basicConfig(
@@ -60,7 +60,7 @@ for directory in directories:
 # Mount static directories
 app.mount("/static/images", StaticFiles(directory=IMAGE_DIR), name="images")
 app.mount("/static/thumbnails", StaticFiles(directory=os.path.join(IMAGE_DIR, "thumbnails")), name="thumbnails")
-app.mount("/static/save", StaticFiles(directory="server_data/transformed_images"), name="save")
+app.mount("/static/save", StaticFiles(directory="data/transformed_images"), name="save")
 app.mount("/static/geojson", StaticFiles(directory=GEOJSON_DIR), name="geojson")
 
 # Lock for thread-safe preprocessor updates
@@ -75,9 +75,9 @@ class TransformationConfig(BaseModel):
 
 
 class Configuration(BaseModel):
-    image_dir: str = Field("server_data/image_samples", example="server_data/image_samples")
-    crop_image_dir: str = Field("server_data/cropped_images", example="server_data/cropped_images")
-    save_dir: str = Field("server_data/transformed_images", example="server_data/transformed_images")
+    # image_dir: str = Field("data/images", example="data/images")
+    # crop_image_dir: str = Field("data/cropped_images", example="data/cropped_images")
+    # save_dir: str = Field("data/transformed_images", example="data/transformed_images")
     batch_size: int = Field(32, ge=1, example=32)
     enable_cropping: bool = Field(False, example=True)
     crop_size: int = Field(256, ge=1, example=256)
@@ -191,9 +191,9 @@ async def configure_preprocessor(config: Configuration):
     try:
         async with preprocessor_lock:
             # Update directories and other settings
-            preprocessor.image_dir = config.image_dir
-            preprocessor.crop_image_dir = config.crop_image_dir
-            preprocessor.save_dir = config.save_dir
+            # preprocessor.image_dir = config.image_dir
+            # preprocessor.crop_image_dir = config.crop_image_dir
+            # preprocessor.save_dir = config.save_dir
             preprocessor.batch_size = config.batch_size
             preprocessor.enable_cropping = config.enable_cropping
             preprocessor.crop_size = (config.crop_size, config.crop_size)
@@ -679,6 +679,10 @@ async def run_preprocessing(background_tasks: BackgroundTasks):
             if processing_status["status"] == "Running":
                 logger.warning("Preprocessing is already running.")
                 raise HTTPException(status_code=400, detail="Preprocessing is already running.")
+            
+            # Check if there are any uploaded images
+            if not os.listdir(IMAGE_DIR):
+                raise HTTPException(status_code=400, detail="No images uploaded. Please upload images before running the pipeline.")
         
         background_tasks.add_task(preprocess_images)
         logger.info("Preprocessing task has been started in the background.")
