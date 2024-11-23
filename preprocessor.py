@@ -639,9 +639,26 @@ class SatelliteImagePreprocessor:
             # Calculate mean and std if not provided
             self.dataset.compute_mean_std()
             
+        self.save_preprocessed_images()
         logging.info("Dataset prepared successfully")
 
         return self.dataset
+
+    def save_preprocessed_images(self):
+        logging.info("Saving preprocessed images to %s", self.save_dir)
+        if not self.save_dir:
+            logging.error("Save directory not specified.")
+            return
+
+        os.makedirs(self.save_dir, exist_ok=True)
+        for idx in range(len(self.dataset)):
+            try:
+                image, bboxes, type_ids, image_id = self.dataset[idx]
+                image_path = os.path.join(self.save_dir, f"preprocessed_{image_id}")
+                transforms.ToPILImage()(image).save(image_path)
+                logging.info("Saved preprocessed image %s", image_path)
+            except Exception as e:
+                logging.error("Error saving preprocessed image: %s", e)
 
     def visualize_transformed_images(self, num_images=5):
         # Visualize a number of transformed images

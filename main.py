@@ -648,17 +648,15 @@ async def preprocess_images():
             # logger.info("DataLoader created.")
 
             # Step 8: Save transformed data (if enabled)
-            if preprocessor.save_transformed:
-                preprocessor.save_transformed_data(num_preprocessed_images=preprocessor.batch_size)  # Adjust as needed
-                processing_status["progress"] = "95%"
-                # logger.info("Transformed data saved.")
-            # else:
-            #     logger.info("Saving transformed images is disabled.")
+            preprocessor.save_preprocessed_images()
+            processing_status["progress"] = "95%"
+            # logger.info("Transformed data saved.")
 
             # Final Step: Update status
             processing_status["status"] = "Completed"
             processing_status["progress"] = "100%"
             logger.info("Preprocessing completed successfully.")
+            await notify_completion()  # Notify frontend after completion
     except Exception as e:
         async with preprocessor_lock:
             processing_status["status"] = "Failed"
@@ -736,6 +734,20 @@ def read_root():
     Root endpoint providing basic information about the API.
     """
     return {"message": "Welcome to the Satellite Image Preprocessor API"}
+
+@app.post("/notify-completion/", summary="Notify frontend of preprocessing completion")
+async def notify_completion():
+    """
+    Notify the frontend that preprocessing is completed.
+    """
+    try:
+        # Logic to notify the frontend (e.g., via WebSocket, HTTP request, etc.)
+        # For simplicity, we just log the notification here
+        logger.info("Frontend notified of preprocessing completion.")
+        return {"status": "Notification sent successfully."}
+    except Exception as e:
+        logger.error(f"Error notifying frontend: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to send notification: {str(e)}")
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
