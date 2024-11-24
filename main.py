@@ -1,7 +1,7 @@
 # main.py
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 import os
 from preprocessor import SatelliteImagePreprocessor, category_mapping
@@ -16,6 +16,8 @@ import asyncio
 import aiofiles
 from PIL import Image
 import json
+import shutil
+import zipfile
 
 DATA_DIR = "data"
 GEOJSON_DIR = os.path.join(DATA_DIR, "geojson_files")
@@ -166,12 +168,17 @@ async def delete_image(image_name: str):
     Delete an uploaded image by name.
     """
     try:
-        image_dir = preprocessor.image_dir
-        image_path = os.path.join(image_dir, image_name)
+        image_path = os.path.join(IMAGE_DIR, image_name)
+        preprocessed_image_path = os.path.join(TRANSFORMED_IMAGE_DIR, image_name)
+        
         if os.path.exists(image_path):
             os.remove(image_path)
-            logger.info(f"Image {image_name} deleted.")
-            return {"message": f"Image {image_name} deleted successfully."}
+            logger.info(f"Image {image_name} deleted from {IMAGE_DIR}.")
+            return {"message": f"Image {image_name} deleted successfully from {IMAGE_DIR}."}
+        elif os.path.exists(preprocessed_image_path):
+            os.remove(preprocessed_image_path)
+            logger.info(f"Image {image_name} deleted from {TRANSFORMED_IMAGE_DIR}.")
+            return {"message": f"Image {image_name} deleted successfully from {TRANSFORMED_IMAGE_DIR}."}
         else:
             raise HTTPException(status_code=404, detail="Image not found.")
     except Exception as e:
@@ -688,6 +695,56 @@ async def run_preprocessing(background_tasks: BackgroundTasks):
         logger.error(f"Error starting preprocessing: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to start preprocessing: {str(e)}")
 
+
+@app.delete("/delete-all-images/", summary="Delete all uploaded images")
+async def delete_all_images():
+    """
+    Delete all uploaded images.
+    """
+    try:
+        for filename in os.listdir(IMAGE_DIR):
+            file_path = os.path.join(IMAGE_DIR, filename)
+            if os.path.isfile(file_path):
+                os.remove(file_path)
+        logger.info("All images deleted from %s.", IMAGE_DIR)
+        return {"message": "All images deleted successfully."}
+    except Exception as e:
+        logger.error(f"Error deleting all images: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.delete("/delete-all-geojson/", summary="Delete all uploaded GeoJSON files")
+async def delete_all_geojson():
+    """
+    Delete all uploaded GeoJSON files.
+    """
+    try:
+        for filename in os.listdir(GEOJSON_DIR):
+            file_path = os.path.join(GEOJSON_DIR, filename)
+            if os.path.isfile(file_path):
+                os.remove(file_path)
+        logger.info("All GeoJSON files deleted from %s.", GEOJSON_DIR)
+        return {"message": "All GeoJSON files deleted successfully."}
+    except Exception as e:
+        logger.error(f"Error deleting all GeoJSON files: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.delete("/delete-all-preprocessed-images/", summary="Delete all preprocessed images")
+async def delete_all_preprocessed_images():
+    """
+    Delete all preprocessed images.
+    """
+    try:
+        for filename in os.listdir(TRANSFORMED_IMAGE_DIR):
+            file_path = os.path.join(TRANSFORMED_IMAGE_DIR, filename)
+            if os.path.isfile(file_path):
+                os.remove(file_path)
+        logger.info("All preprocessed images deleted from %s.", TRANSFORMED_IMAGE_DIR)
+        return {"message": "All preprocessed images deleted successfully."}
+    except Exception as e:
+        logger.error(f"Error deleting all preprocessed images: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 # Endpoint to get current status
 @app.get("/status/", summary="Get current processing status")
 async def get_status():
@@ -726,6 +783,99 @@ async def get_preprocessed_images(
     end = start + page_size
     files = files[start:end]
     return {"images": files, "total": total}
+
+@app.get("/download-all-images/", summary="Download all uploaded images")
+async def download_all_images():
+    """
+    Download all uploaded images as a zip file.
+    """
+    try:
+        zip_path = os.path.join(DATA_DIR, "all_images.zip")
+        with zipfile.ZipFile(zip_path, 'w') as zipf:
+            for root, _, files in os.walk(IMAGE_DIR):
+                for file in files:
+                    zipf.write(os.path.join(root, file), os.path.relpath(os.path.join(root, file), IMAGE_DIR))
+        return FileResponse(zip_path, filename="all_images.zip")
+    except Exception as e:
+        logger.error(f"Error downloading all images: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/download-all-geojson/", summary="Download all uploaded GeoJSON files")
+async def download_all_geojson():
+    """
+    Download all uploaded GeoJSON files as a zip file.
+    """
+    try:
+        zip_path = os.path.join(DATA_DIR, "all_geojson.zip")
+        with zipfile.ZipFile(zip_path, 'w') as zipf:
+            for root, _, files in os.walk(GEOJSON_DIR):
+                for file in files:
+                    zipf.write(os.path.join(root, file), os.path.relpath(os.path.join(root, file), GEOJSON_DIR))
+        return FileResponse(zip_path, filename="all_geojson.zip")
+    except Exception as e:
+        logger.error(f"Error downloading all GeoJSON files: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/download-all-preprocessed-images/", summary="Download all preprocessed images")
+async def download_all_preprocessed_images():
+    """
+    Download all preprocessed images as a zip file.
+    """
+    try:
+        zip_path = os.path.join(DATA_DIR, "all_preprocessed_images.zip")
+        with zipfile.ZipFile(zip_path, 'w') as zipf:
+            for root, _, files in os.walk(TRANSFORMED_IMAGE_DIR):
+                for file in files:
+                    zipf.write(os.path.join(root, file), os.path.relpath(os.path.join(root, file), TRANSFORMED_IMAGE_DIR))
+        return FileResponse(zip_path, filename="all_preprocessed_images.zip")
+    except Exception as e:
+        logger.error(f"Error downloading all preprocessed images: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/download-image/{image_name}", summary="Download a specific image")
+async def download_image(image_name: str):
+    """
+    Download a specific uploaded image by name.
+    """
+    try:
+        file_path = os.path.join(IMAGE_DIR, image_name)
+        if os.path.exists(file_path):
+            return FileResponse(file_path, filename=image_name)
+        else:
+            raise HTTPException(status_code=404, detail="Image not found.")
+    except Exception as e:
+        logger.error(f"Error downloading image: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/download-geojson/{filename}", summary="Download a specific GeoJSON file")
+async def download_geojson(filename: str):
+    """
+    Download a specific uploaded GeoJSON file by name.
+    """
+    try:
+        file_path = os.path.join(GEOJSON_DIR, filename)
+        if os.path.exists(file_path):
+            return FileResponse(file_path, filename=filename)
+        else:
+            raise HTTPException(status_code=404, detail="File not found.")
+    except Exception as e:
+        logger.error(f"Error downloading GeoJSON file: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/download-preprocessed-image/{image_name}", summary="Download a specific preprocessed image")
+async def download_preprocessed_image(image_name: str):
+    """
+    Download a specific preprocessed image by name.
+    """
+    try:
+        file_path = os.path.join(TRANSFORMED_IMAGE_DIR, image_name)
+        if os.path.exists(file_path):
+            return FileResponse(file_path, filename=image_name)
+        else:
+            raise HTTPException(status_code=404, detail="Preprocessed image not found.")
+    except Exception as e:
+        logger.error(f"Error downloading preprocessed image: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 # Root endpoint
 @app.get("/", summary="API Root")

@@ -4,6 +4,7 @@
 import os  # Operating system interface
 import random  # Random operations
 import logging  # Logging module
+import shutil  # High-level file operations
 
 # Third-Party Library Imports
 import geopandas as gpd  # Geospatial data handling
@@ -418,9 +419,12 @@ class SatelliteImagePreprocessor:
 
                     bboxes = torch.tensor(bboxes, dtype=torch.float32)
                     return image, bboxes, type_ids, image_id
+                except FileNotFoundError:
+                    logging.error("Image %s not found, skipping.", image_id)
+                    return None
                 except Exception as e:
                     logging.error("Error loading item at index %d: %s", idx, e)
-                    raise
+                    return None
 
             def apply_transforms(self, image, bboxes):
                 # Applying the same transformations to images and bounding boxes
@@ -650,10 +654,24 @@ class SatelliteImagePreprocessor:
             logging.error("Save directory not specified.")
             return
 
+        # Clear the directory before saving new images
+        for filename in os.listdir(self.save_dir):
+            file_path = os.path.join(self.save_dir, filename)
+            try:
+                if os.path.isfile(file_path) or os.path.islink(file_path):
+                    os.unlink(file_path)
+                elif os.path.isdir(file_path):
+                    shutil.rmtree(file_path)
+            except Exception as e:
+                logging.error("Failed to delete %s. Reason: %s", file_path, e)
+
         os.makedirs(self.save_dir, exist_ok=True)
         for idx in range(len(self.dataset)):
             try:
-                image, bboxes, type_ids, image_id = self.dataset[idx]
+                result = self.dataset[idx]
+                if result is None:
+                    continue
+                image, bboxes, type_ids, image_id = result
                 image_path = os.path.join(self.save_dir, f"preprocessed_{image_id}")
                 transforms.ToPILImage()(image).save(image_path)
                 logging.info("Saved preprocessed image %s", image_path)
