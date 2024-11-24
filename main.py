@@ -61,7 +61,8 @@ for directory in directories:
 
 # Mount static directories
 app.mount("/static/images", StaticFiles(directory=IMAGE_DIR), name="images")
-app.mount("/static/thumbnails", StaticFiles(directory=os.path.join(IMAGE_DIR, "thumbnails")), name="thumbnails")
+app.mount("/static/images/thumbnails", StaticFiles(directory=os.path.join(IMAGE_DIR, "thumbnails")), name="thumbnails")
+app.mount("/static/preprocessed-images/thumbnails", StaticFiles(directory=os.path.join(TRANSFORMED_IMAGE_DIR, "thumbnails")), name="thumbnails")
 app.mount("/static/save", StaticFiles(directory="data/preprocessed_images"), name="save")
 app.mount("/static/geojson", StaticFiles(directory=GEOJSON_DIR), name="geojson")
 app.mount("/static/preprocessed-images", StaticFiles(directory=TRANSFORMED_IMAGE_DIR), name="preprocessed-images")
@@ -143,7 +144,7 @@ async def get_uploaded_images(
             file_size = os.path.getsize(file_path)
             file_modified_time = os.path.getmtime(file_path)
             image_url = f"http://localhost:8000/static/images/{filename}"
-            thumbnail_url = f"http://localhost:8000/static/thumbnails/{filename}"
+            thumbnail_url = f"http://localhost:8000/static/images/thumbnails/{filename}"
             images.append({
                 "filename": filename,
                 "image_url": image_url,
@@ -659,36 +660,8 @@ async def preprocess_images():
             processing_status["progress"] = "95%"
             # logger.info("Transformed data saved.")
 
-            # Generate thumbnails for preprocessed images
-            preprocessed_image_dir = preprocessor.save_dir
-            thumbnail_dir = os.path.join(preprocessed_image_dir, 'thumbnails')
-
             # Delete old thumbnails
-            if os.path.exists(thumbnail_dir):
-                for thumbnail in os.listdir(thumbnail_dir):
-                    thumbnail_path = os.path.join(thumbnail_dir, thumbnail)
-                    if os.path.isfile(thumbnail_path):
-                        os.remove(thumbnail_path)
-            else:
-                os.makedirs(thumbnail_dir, exist_ok=True)
-
-            # Generate new thumbnails for preprocessed images
-            for filename in os.listdir(preprocessed_image_dir):
-                if filename.lower().endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff')):
-                    file_path = os.path.join(preprocessed_image_dir, filename)
-                    image = Image.open(file_path)
-                    image.thumbnail((128, 128))
-                    thumbnail_path = os.path.join(thumbnail_dir, filename)
-                    image.save(thumbnail_path)
-
-            # Final Step: Update status
-            processing_status["status"] = "Completed"
-            processing_status["progress"] = "100%"
-            logger.info("Preprocessing completed successfully.")
-            await notify_completion()  # Notify frontend after completion
-
-            # Delete old thumbnails
-            thumbnail_dir = os.path.join(IMAGE_DIR, "thumbnails")
+            thumbnail_dir = os.path.join(TRANSFORMED_IMAGE_DIR, "thumbnails")
             if os.path.exists(thumbnail_dir):
                 for thumbnail in os.listdir(thumbnail_dir):
                     thumbnail_path = os.path.join(thumbnail_dir, thumbnail)
@@ -709,6 +682,12 @@ async def preprocess_images():
                             logger.info(f"Thumbnail created for {image_name}")
                     except Exception as e:
                         logger.error(f"Failed to create thumbnail for {image_name}: {e}")
+
+            # Final Step: Update status
+            processing_status["status"] = "Completed"
+            processing_status["progress"] = "100%"
+            logger.info("Preprocessing completed successfully.")
+            await notify_completion()  # Notify frontend after completion
 
     except Exception as e:
         async with preprocessor_lock:
