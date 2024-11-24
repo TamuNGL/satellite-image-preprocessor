@@ -659,6 +659,18 @@ async def preprocess_images():
             processing_status["progress"] = "95%"
             # logger.info("Transformed data saved.")
 
+            # Generate thumbnails for preprocessed images
+            preprocessed_image_dir = preprocessor.save_dir
+            thumbnail_dir = os.path.join(preprocessed_image_dir, 'thumbnails')
+            os.makedirs(thumbnail_dir, exist_ok=True)
+            for filename in os.listdir(preprocessed_image_dir):
+                if filename.lower().endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff')):
+                    file_path = os.path.join(preprocessed_image_dir, filename)
+                    image = Image.open(file_path)
+                    image.thumbnail((128, 128))
+                    thumbnail_path = os.path.join(thumbnail_dir, filename)
+                    image.save(thumbnail_path)
+
             # Final Step: Update status
             processing_status["status"] = "Completed"
             processing_status["progress"] = "100%"
