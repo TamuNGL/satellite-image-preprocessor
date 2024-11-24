@@ -662,7 +662,17 @@ async def preprocess_images():
             # Generate thumbnails for preprocessed images
             preprocessed_image_dir = preprocessor.save_dir
             thumbnail_dir = os.path.join(preprocessed_image_dir, 'thumbnails')
-            os.makedirs(thumbnail_dir, exist_ok=True)
+
+            # Delete old thumbnails
+            if os.path.exists(thumbnail_dir):
+                for thumbnail in os.listdir(thumbnail_dir):
+                    thumbnail_path = os.path.join(thumbnail_dir, thumbnail)
+                    if os.path.isfile(thumbnail_path):
+                        os.remove(thumbnail_path)
+            else:
+                os.makedirs(thumbnail_dir, exist_ok=True)
+
+            # Generate new thumbnails for preprocessed images
             for filename in os.listdir(preprocessed_image_dir):
                 if filename.lower().endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff')):
                     file_path = os.path.join(preprocessed_image_dir, filename)
@@ -676,6 +686,30 @@ async def preprocess_images():
             processing_status["progress"] = "100%"
             logger.info("Preprocessing completed successfully.")
             await notify_completion()  # Notify frontend after completion
+
+            # Delete old thumbnails
+            thumbnail_dir = os.path.join(IMAGE_DIR, "thumbnails")
+            if os.path.exists(thumbnail_dir):
+                for thumbnail in os.listdir(thumbnail_dir):
+                    thumbnail_path = os.path.join(thumbnail_dir, thumbnail)
+                    if os.path.isfile(thumbnail_path):
+                        os.remove(thumbnail_path)
+            else:
+                os.makedirs(thumbnail_dir)
+
+            # Generate new thumbnails for preprocessed images
+            for image_name in os.listdir(TRANSFORMED_IMAGE_DIR):
+                image_path = os.path.join(TRANSFORMED_IMAGE_DIR, image_name)
+                if os.path.isfile(image_path):
+                    try:
+                        with Image.open(image_path) as img:
+                            img.thumbnail((128, 128))
+                            thumbnail_path = os.path.join(thumbnail_dir, image_name)
+                            img.save(thumbnail_path)
+                            logger.info(f"Thumbnail created for {image_name}")
+                    except Exception as e:
+                        logger.error(f"Failed to create thumbnail for {image_name}: {e}")
+
     except Exception as e:
         async with preprocessor_lock:
             processing_status["status"] = "Failed"
@@ -755,7 +789,6 @@ async def delete_all_preprocessed_images():
     except Exception as e:
         logger.error(f"Error deleting all preprocessed images: {e}")
         raise HTTPException(status_code=500, detail=str(e))
-
 
 # Endpoint to get current status
 @app.get("/status/", summary="Get current processing status")
