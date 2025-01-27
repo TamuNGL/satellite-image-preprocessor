@@ -657,6 +657,7 @@ async def preprocess_images():
 
             # Step 8: Save transformed data (if enabled)
             preprocessor.save_preprocessed_images()
+            preprocessor.save_transformed_data()
             processing_status["progress"] = "95%"
             # logger.info("Transformed data saved.")
 
