@@ -924,5 +924,21 @@ async def notify_completion():
         logger.error(f"Error notifying frontend: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to send notification: {str(e)}")
 
+@app.get("/geojson-files/")
+async def get_geojson():
+    try:
+        file_path = os.path.join(GEOJSON_DIR, "xView_train_sample.geojson")
+        if not os.path.exists(file_path):
+            raise HTTPException(status_code=404, detail="GeoJSON file not found.")
+        
+        async with aiofiles.open(file_path, 'r') as f:
+            data = await f.read()
+            logging.info(f"GeoJSON data retrieved successfully.")
+            logging.info(f"Data: {data}")
+        return JSONResponse(content=json.loads(data))
+    except Exception as e:
+        logger.error(f"Error retrieving GeoJSON data: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
