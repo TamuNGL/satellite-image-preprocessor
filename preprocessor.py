@@ -711,58 +711,6 @@ class SatelliteImagePreprocessor:
         images = torch.stack(images, dim=0)
         return images, bboxes
 
-    # def save_transformed_data(self, num_transformed_images=None):
-    #     # Save a specified number of transformed images and their bounding boxes
-    #     logging.info("Saving transformed data to %s", self.save_dir)
-    #     if not self.save_dir:
-    #         logging.error("Save directory not specified.")
-    #         return
-
-    #     num_saved = 0
-    #     transformed_bboxes = []
-    #     for idx in range(len(self.dataset)):
-    #         # if num_saved >= num_transformed_images:
-    #         #     break
-    #         try:
-    #             image, bboxes, type_ids, image_id = self.dataset[idx]
-    #             image_path = os.path.join(self.save_dir, f"transformed_{image_id}")
-    #             transforms.ToPILImage()(image).save(image_path)
-    #             logging.info("Saved transformed image %s", image_path)
-    #             num_saved += 1
-    #             for bbox, type_id in zip(bboxes.numpy(), type_ids):
-    #                 original_record = (
-    #                     self.gdf[self.gdf["image_id"] == image_id].iloc[0].to_dict()
-    #                 )
-
-    #                 transformed_bboxes.append(
-    #                     {
-    #                         "type": "Feature",
-    #                         "properties": {
-    #                             "bounds_imcoords": ",".join(map(str, bbox)),
-    #                             "edited_by": original_record.get("edited_by", ""),
-    #                             "cat_id": original_record["cat_id"],
-    #                             "type_id": type_id,
-    #                             "ingest_time": original_record.get("ingest_time", ""),
-    #                             "index_right": original_record.get("index_right", 0),
-    #                             "image_id": "transformed_" + image_id,
-    #                             "point_geom": original_record.get("point_geom", ""),
-    #                             "feature_id": original_record.get("feature_id", 0),
-    #                             "grid_file": original_record.get("grid_file", ""),
-    #                         },
-    #                         "geometry": original_record["geometry"].__geo_interface__,
-    #                     }
-    #                 )
-    #         except Exception as e:
-    #             logging.error("Error saving transformed data: %s", e)
-
-    #     transformed_gdf = gpd.GeoDataFrame.from_features(transformed_bboxes)
-
-    #     base_name, ext = os.path.splitext(self.geojson_path)
-    #     transformed_geojson_path = f"{base_name}_transformed{ext}"
-    #     transformed_gdf = transformed_gdf.set_crs("urn:ogc:def:crs:OGC:1.3:CRS84")
-    #     transformed_gdf.to_file(transformed_geojson_path, driver="GeoJSON")
-    #     logging.info("Transformed bounding boxes saved to %s", transformed_geojson_path)
-
     def save_transformed_data(self, num_transformed_images=None):
         # Save a specified number of transformed images and their bounding boxes
         logging.info("Saving transformed data to %s", self.save_dir)
@@ -773,36 +721,28 @@ class SatelliteImagePreprocessor:
         num_saved = 0
         transformed_bboxes = []
         for idx in range(len(self.dataset)):
-            # if num_saved >= num_transformed_images:
-            #     break
             try:
                 image, bboxes, type_ids, image_id = self.dataset[idx]
-                # Skip saving the transformed image
-                # image_path = os.path.join(self.save_dir, f"transformed_{image_id}")
-                # transforms.ToPILImage()(image).save(image_path)
-                # logging.info("Saved transformed image %s", image_path)
                 num_saved += 1
-                for bbox, type_id in zip(bboxes.numpy(), type_ids):
-                    original_record = (
-                        self.gdf[self.gdf["image_id"] == image_id].iloc[0].to_dict()
-                    )
-
+                records = self.gdf[self.gdf["image_id"] == image_id]
+                # Iterate together over records and transformed boxes
+                for ((_, row), bbox, type_id) in zip(records.iterrows(), bboxes.numpy(), type_ids):
                     transformed_bboxes.append(
                         {
                             "type": "Feature",
                             "properties": {
                                 "bounds_imcoords": ",".join(map(str, bbox)),
-                                "edited_by": original_record.get("edited_by", ""),
-                                "cat_id": original_record["cat_id"],
+                                "edited_by": row.get("edited_by", ""),
+                                "cat_id": row["cat_id"],
                                 "type_id": type_id,
-                                "ingest_time": original_record.get("ingest_time", ""),
-                                "index_right": original_record.get("index_right", 0),
+                                "ingest_time": row.get("ingest_time", ""),
+                                "index_right": row.get("index_right", 0),
                                 "image_id": "transformed_" + image_id,
-                                "point_geom": original_record.get("point_geom", ""),
-                                "feature_id": original_record.get("feature_id", 0),
-                                "grid_file": original_record.get("grid_file", ""),
+                                "point_geom": row.get("point_geom", ""),
+                                "feature_id": row.get("feature_id", 0),
+                                "grid_file": row.get("grid_file", ""),
                             },
-                            "geometry": original_record["geometry"].__geo_interface__,
+                            "geometry": row["geometry"].__geo_interface__,
                         }
                     )
             except Exception as e:
