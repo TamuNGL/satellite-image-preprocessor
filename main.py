@@ -16,7 +16,6 @@ import asyncio
 import aiofiles
 from PIL import Image
 import json
-import shutil
 import zipfile
 
 DATA_DIR = "data"
