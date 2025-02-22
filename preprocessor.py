@@ -1,5 +1,3 @@
-# preprocessor.py
-
 # Standard Library Imports
 import os  # Operating system interface
 import random  # Random operations
@@ -47,7 +45,6 @@ class SatelliteImagePreprocessor:
         enable_cropping=False,
         crop_image_dir=None,
         save_dir=None,
-        save_transformed=False,
         batch_size=32,
         mean=None,
         std=None,
@@ -62,7 +59,6 @@ class SatelliteImagePreprocessor:
         self.crop_size = crop_size
         self.enable_cropping = enable_cropping
         self.save_dir = save_dir
-        self.save_transformed = save_transformed
         self.batch_size = batch_size
         self.mean = mean
         self.std = std
@@ -124,9 +120,9 @@ class SatelliteImagePreprocessor:
         logging.info("Objects categorized")
         return self
 
-    def load_image(self, image_id):
+    def load_image(self, image_id, image_dir=None):
         logging.info("Loading image with ID %s", image_id)
-        image_path = os.path.join(self.image_dir, f"{image_id}")
+        image_path = os.path.join(image_dir if image_dir else self.image_dir, f"{image_id}")
         try:
             image = Image.open(image_path)
             logging.info("Image %s loaded with size %s", image_id, image.size)
@@ -326,6 +322,8 @@ class SatelliteImagePreprocessor:
         new_gdf.to_file(updated_geojson_path, driver="GeoJSON")
         logging.info("Updated GeoDataFrame saved to %s", updated_geojson_path)
 
+        self.gdf = new_gdf
+        
         return self
 
     def prepare_dataset(self):
@@ -335,6 +333,11 @@ class SatelliteImagePreprocessor:
         if self.gdf is None:
             logging.error("GeoDataFrame (self.gdf) is not loaded. Ensure that load_dataset() is called before prepare_dataset().")
             raise ValueError("GeoDataFrame (self.gdf) is not loaded. Call load_dataset() and other preprocessing methods before prepare_dataset().")
+
+        # Ensure bounding box columns exist; if not, extract them.
+        if not {'xmin', 'ymin', 'xmax', 'ymax'}.issubset(set(self.gdf.columns)):
+            logging.info("Bounding box columns missing from GeoDataFrame. Extracting bounding boxes...")
+            self.extract_bounding_boxes()
 
         class SatelliteDataset(Dataset):
             def __init__(
@@ -347,24 +350,24 @@ class SatelliteImagePreprocessor:
                 std=None,
                 use_normalization=False,
                 save_dir=None,
-                save_transformed=False,
+                enable_cropping=self.enable_cropping,
+                crop_image_dir=self.crop_image_dir,
             ):
                 self.gdf = gdf
                 self.image_dir = image_dir
                 self.transformations = transformations
                 self.load_image = load_image_func
                 self.save_dir = save_dir
-                self.save_transformed = save_transformed
                 self.to_tensor = transforms.ToTensor()
                 self.mean = mean
                 self.std = std
+                self.enable_cropping = enable_cropping
+                self.crop_image_dir = crop_image_dir
 
                 self.use_normalization = use_normalization
                 if self.use_normalization and mean and std:
                     self.normalize = transforms.Normalize(mean=self.mean, std=self.std)
                 
-                if self.save_transformed and self.save_dir:
-                    os.makedirs(self.save_dir, exist_ok=True)
 
             def compute_mean_std(self):
                 logging.info("Calculating mean and standard deviation for normalization.")
@@ -404,7 +407,7 @@ class SatelliteImagePreprocessor:
             def __getitem__(self, idx):
                 image_id = self.gdf["image_id"].unique()[idx]
                 try:
-                    image = self.load_image(image_id)
+                    image = self.load_image(image_id, self.crop_image_dir if self.enable_cropping else self.image_dir)
                     image_id_gdf = self.gdf[self.gdf["image_id"] == image_id].copy()
                     bboxes = image_id_gdf[["xmin", "ymin", "xmax", "ymax"]].values
                     type_ids = image_id_gdf["type_id"].values
@@ -636,15 +639,12 @@ class SatelliteImagePreprocessor:
             self.std,   
             self.use_normalization,
             self.save_dir,
-            self.save_transformed,
         )
 
         if self.use_normalization and (self.mean is None or self.std is None):
             # Calculate mean and std if not provided
             self.dataset.compute_mean_std()
             
-        self.save_preprocessed_images()
-        logging.info("Dataset prepared successfully")
 
         return self.dataset
 
@@ -654,16 +654,6 @@ class SatelliteImagePreprocessor:
             logging.error("Save directory not specified.")
             return
 
-        # Clear the directory before saving new images
-        for filename in os.listdir(self.save_dir):
-            file_path = os.path.join(self.save_dir, filename)
-            try:
-                if os.path.isfile(file_path) or os.path.islink(file_path):
-                    os.unlink(file_path)
-                elif os.path.isdir(file_path):
-                    shutil.rmtree(file_path)
-            except Exception as e:
-                logging.error("Failed to delete %s. Reason: %s", file_path, e)
 
         os.makedirs(self.save_dir, exist_ok=True)
         for idx in range(len(self.dataset)):
@@ -711,8 +701,7 @@ class SatelliteImagePreprocessor:
         images = torch.stack(images, dim=0)
         return images, bboxes
 
-    def save_transformed_data(self, num_transformed_images=None):
-        # Save a specified number of transformed images and their bounding boxes
+    def save_transformed_data(self):
         logging.info("Saving transformed data to %s", self.save_dir)
         if not self.save_dir:
             logging.error("Save directory not specified.")
@@ -737,7 +726,7 @@ class SatelliteImagePreprocessor:
                                 "type_id": type_id,
                                 "ingest_time": row.get("ingest_time", ""),
                                 "index_right": row.get("index_right", 0),
-                                "image_id": "transformed_" + image_id,
+                                "image_id": "preprocessed_" + image_id,
                                 "point_geom": row.get("point_geom", ""),
                                 "feature_id": row.get("feature_id", 0),
                                 "grid_file": row.get("grid_file", ""),
@@ -751,7 +740,7 @@ class SatelliteImagePreprocessor:
         transformed_gdf = gpd.GeoDataFrame.from_features(transformed_bboxes)
 
         base_name, ext = os.path.splitext(self.geojson_path)
-        transformed_geojson_path = f"{base_name}_transformed{ext}"
+        transformed_geojson_path = f"{base_name}_preprocessed{ext}"
         transformed_gdf = transformed_gdf.set_crs("urn:ogc:def:crs:OGC:1.3:CRS84")
         transformed_gdf.to_file(transformed_geojson_path, driver="GeoJSON")
         logging.info("Transformed bounding boxes saved to %s", transformed_geojson_path)

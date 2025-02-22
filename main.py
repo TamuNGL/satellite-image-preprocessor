@@ -78,9 +78,6 @@ class TransformationConfig(BaseModel):
 
 
 class Configuration(BaseModel):
-    # image_dir: str = Field("data/images", example="data/images")
-    # crop_image_dir: str = Field("data/preprocessed_images", example="data/preprocessed_images")
-    # save_dir: str = Field("data/preprocessed_images", example="data/preprocessed_images")
     batch_size: int = Field(32, ge=1, example=32)
     enable_cropping: bool = Field(False, example=True)
     crop_size: int = Field(256, ge=1, example=256)
@@ -194,15 +191,9 @@ async def configure_preprocessor(config: Configuration):
     """
     try:
         async with preprocessor_lock:
-            # Update directories and other settings
-            # preprocessor.image_dir = config.image_dir
-            # preprocessor.crop_image_dir = config.crop_image_dir
-            # preprocessor.save_dir = config.save_dir
             preprocessor.batch_size = config.batch_size
             preprocessor.enable_cropping = config.enable_cropping
             preprocessor.crop_size = (config.crop_size, config.crop_size)
-            # preprocessor.save_transformed = config.save_transformed
-            # Update normalization settings
             preprocessor.use_normalization = config.use_normalization
 
             if config.geojson_filename:
@@ -655,8 +646,9 @@ async def preprocess_images():
             # logger.info("DataLoader created.")
 
             # Step 8: Save transformed data (if enabled)
-            preprocessor.save_preprocessed_images()
-            preprocessor.save_transformed_data()
+            if preprocessor.transformations:
+                preprocessor.save_preprocessed_images()
+                preprocessor.save_transformed_data()
             processing_status["progress"] = "95%"
             # logger.info("Transformed data saved.")
 
