@@ -318,7 +318,13 @@ class SatelliteImagePreprocessor:
 
         base_name, ext = os.path.splitext(self.geojson_path)
         updated_geojson_path = f"{base_name}_cropped{ext}"
-        new_gdf = new_gdf.set_crs("urn:ogc:def:crs:OGC:1.3:CRS84")
+        
+        # Preserve original CRS from self.gdf instead of hardcoding
+        if self.gdf.crs:
+            new_gdf = new_gdf.set_crs(self.gdf.crs)
+        else:
+            new_gdf = new_gdf.set_crs("urn:ogc:def:crs:OGC:1.3:CRS84")  # Default only if no CRS defined
+            
         new_gdf.to_file(updated_geojson_path, driver="GeoJSON")
         logging.info("Updated GeoDataFrame saved to %s", updated_geojson_path)
 
@@ -741,6 +747,12 @@ class SatelliteImagePreprocessor:
 
         base_name, ext = os.path.splitext(self.geojson_path)
         transformed_geojson_path = f"{base_name}_preprocessed{ext}"
-        transformed_gdf = transformed_gdf.set_crs("urn:ogc:def:crs:OGC:1.3:CRS84")
+        
+        # Preserve original CRS from self.gdf instead of hardcoding
+        if self.gdf.crs:
+            transformed_gdf = transformed_gdf.set_crs(self.gdf.crs)
+        else:
+            transformed_gdf = transformed_gdf.set_crs("urn:ogc:def:crs:OGC:1.3:CRS84")  # Default only if no CRS defined
+            
         transformed_gdf.to_file(transformed_geojson_path, driver="GeoJSON")
         logging.info("Transformed bounding boxes saved to %s", transformed_geojson_path)
