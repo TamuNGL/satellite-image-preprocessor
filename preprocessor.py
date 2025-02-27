@@ -17,6 +17,8 @@ from torchvision.transforms import ToPILImage
 import plotly.express as px  # Plotting library
 import plotly.graph_objects as go  # Plotly graph objects for advanced plotting
 from plotly.subplots import make_subplots  # Create subplot layouts in Plotly
+import rasterio  # For working with geospatial rasters
+from rasterio.transform import from_origin  # For creating geotransforms
 
 # Custom Modules and Constants
 from image_transformations import (
@@ -124,12 +126,31 @@ class SatelliteImagePreprocessor:
         logging.info("Loading image with ID %s", image_id)
         image_path = os.path.join(image_dir if image_dir else self.image_dir, f"{image_id}")
         try:
-            image = Image.open(image_path)
+            # Try to open as a geospatial image with rasterio first to get CRS info
+            try:
+                with rasterio.open(image_path) as src:
+                    self.image_crs = src.crs
+                    self.image_transform = src.transform
+                    image_array = src.read()
+                    # Convert to PIL Image
+                    if image_array.shape[0] == 1:  # Single band
+                        image = Image.fromarray(image_array[0], mode='L')
+                    else:  # RGB or other multi-band
+                        # Rearrange from (bands, height, width) to (height, width, bands)
+                        image_array = np.transpose(image_array, (1, 2, 0))
+                        # Handle case where there are more than 3 bands
+                        if image_array.shape[2] > 3:
+                            image_array = image_array[:, :, :3]
+                        image = Image.fromarray(image_array, mode='RGB')
+            except rasterio.errors.RasterioIOError:
+                # Fall back to PIL if not a georeferenced image
+                image = Image.open(image_path)
+                self.image_crs = None
+                self.image_transform = None
+                
             logging.info("Image %s loaded with size %s", image_id, image.size)
         except FileNotFoundError:
-            logging.error(
-                "Image %s not found in directory %s", image_id, self.image_dir
-            )
+            logging.error("Image %s not found in directory %s", image_id, self.image_dir)
             raise
         except UnidentifiedImageError:
             logging.error("Image %s is not a valid image file", image_id)
@@ -241,8 +262,11 @@ class SatelliteImagePreprocessor:
 
         for image_id, group in grouped_gdf:
             try:
+                # Load image and get CRS info
                 image = self.load_image(image_id)
                 img_width, img_height = image.size
+                original_crs = self.image_crs
+                original_transform = self.image_transform
 
                 for i in range(0, img_width, crop_width):
                     for j in range(0, img_height, crop_height):
@@ -258,9 +282,50 @@ class SatelliteImagePreprocessor:
                         crop_image_path = os.path.join(
                             self.crop_image_dir, crop_image_id
                         )
-                        cropped_image.save(crop_image_path)
+                        
+                        # Save with geospatial metadata if original had CRS
+                        if original_crs and original_transform:
+                            # Convert PIL image to numpy array
+                            img_array = np.array(cropped_image)
+                            
+                            # Update transform for the cropped portion
+                            # Calculate new geotransform based on the crop coordinates
+                            if len(img_array.shape) == 2:  # Grayscale
+                                height, width = img_array.shape
+                                img_array = img_array.reshape(height, width, 1)
+                            
+                            # Convert to bands-first format for rasterio
+                            img_array = np.transpose(img_array, (2, 0, 1))
+                            
+                            # Calculate new origin based on crop
+                            new_transform = rasterio.Affine(
+                                original_transform.a,
+                                original_transform.b,
+                                original_transform.c + original_transform.a * i,
+                                original_transform.d,
+                                original_transform.e,
+                                original_transform.f + original_transform.e * j
+                            )
+                            
+                            # Write as GeoTIFF with original CRS
+                            with rasterio.open(
+                                crop_image_path,
+                                'w',
+                                driver='GTiff',
+                                height=cropped_image.height,
+                                width=cropped_image.width,
+                                count=img_array.shape[0],
+                                dtype=img_array.dtype,
+                                crs=original_crs,
+                                transform=new_transform,
+                            ) as dst:
+                                dst.write(img_array)
+                        else:
+                            # Save as regular image if no CRS info available
+                            cropped_image.save(crop_image_path)
 
                         for idx, row in group.iterrows():
+                            # ...existing code for updating bounding boxes...
                             x_min = row["xmin"]
                             y_min = row["ymin"]
                             x_max = row["xmax"]
@@ -660,7 +725,6 @@ class SatelliteImagePreprocessor:
             logging.error("Save directory not specified.")
             return
 
-
         os.makedirs(self.save_dir, exist_ok=True)
         for idx in range(len(self.dataset)):
             try:
@@ -668,8 +732,55 @@ class SatelliteImagePreprocessor:
                 if result is None:
                     continue
                 image, bboxes, type_ids, image_id = result
-                image_path = os.path.join(self.save_dir, f"preprocessed_{image_id}")
-                transforms.ToPILImage()(image).save(image_path)
+                
+                # Convert PyTorch tensor to numpy array
+                image_np = transforms.ToPILImage()(image)
+                
+                # Get original image to access CRS information
+                try:
+                    # Get the original image path
+                    orig_image_dir = self.crop_image_dir if self.enable_cropping else self.image_dir
+                    orig_image_path = os.path.join(orig_image_dir, image_id)
+                    
+                    # Try to get CRS information
+                    with rasterio.open(orig_image_path) as src:
+                        original_crs = src.crs
+                        original_transform = src.transform
+                        
+                    # Save with geospatial metadata
+                    image_path = os.path.join(self.save_dir, f"preprocessed_{image_id}")
+                    img_array = np.array(image_np)
+                    
+                    # Handle different image formats
+                    if len(img_array.shape) == 2:  # Grayscale
+                        channels = 1
+                        img_array = img_array.reshape(img_array.shape[0], img_array.shape[1], 1)
+                    else:  # RGB or RGBA
+                        channels = img_array.shape[2]
+                    
+                    # Convert to bands-first format for rasterio
+                    img_array = np.transpose(img_array, (2, 0, 1))
+                    
+                    # Write as GeoTIFF with original CRS
+                    with rasterio.open(
+                        image_path,
+                        'w',
+                        driver='GTiff',
+                        height=img_array.shape[1],
+                        width=img_array.shape[2],
+                        count=channels,
+                        dtype=img_array.dtype,
+                        crs=original_crs,
+                        transform=original_transform,
+                    ) as dst:
+                        dst.write(img_array)
+                    
+                except Exception as e:
+                    # If can't get CRS or save with rasterio, fall back to PIL
+                    logging.warning(f"Could not preserve CRS for {image_id}: {e}. Falling back to regular image save.")
+                    image_path = os.path.join(self.save_dir, f"preprocessed_{image_id}")
+                    image_np.save(image_path)
+                
                 logging.info("Saved preprocessed image %s", image_path)
             except Exception as e:
                 logging.error("Error saving preprocessed image: %s", e)
