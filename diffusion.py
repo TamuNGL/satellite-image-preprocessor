@@ -2,6 +2,7 @@ import json
 import torch
 import argparse
 import numpy as np
+import warnings
 from PIL import Image
 from tqdm import tqdm
 from pathlib import Path
@@ -10,6 +11,14 @@ from diffusers import StableDiffusionImg2ImgPipeline, DDIMScheduler, Autoencoder
 import rasterio
 from rasterio.features import rasterize
 from shapely.geometry import shape
+
+# Suppress PyTorch model loading warning about weights_only
+# This is needed because controlnet_aux uses torch.load without weights_only parameter
+warnings.filterwarnings(
+    "ignore", 
+    message="You are using `torch.load` with `weights_only=False`", 
+    category=FutureWarning
+)
 
 # Add custom collate function
 def custom_collate_fn(batch):
@@ -472,6 +481,10 @@ class ControlNetAugmenter(DiffusionAugmenter):
     def __init__(self, model_id="stabilityai/stable-diffusion-2-1-base", device=None):
         """
         Initialize ControlNet-based augmenter for better spatial alignment.
+        
+        Note: This module uses controlnet_aux which may generate PyTorch warnings about
+        torch.load security. These warnings are suppressed at the top of this file.
+        Future versions of controlnet_aux may address this issue.
         """
         # Initialize parent class first
         super().__init__(model_id, device)
