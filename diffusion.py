@@ -7,7 +7,16 @@ from PIL import Image
 from tqdm import tqdm
 from pathlib import Path
 from torch.utils.data import Dataset, DataLoader
-from diffusers import StableDiffusionImg2ImgPipeline, DDIMScheduler, AutoencoderKL
+from diffusers import (
+    StableDiffusionImg2ImgPipeline, 
+    DDIMScheduler, 
+    AutoencoderKL, 
+    ControlNetModel,
+    StableDiffusionControlNetPipeline,
+    StableDiffusionControlNetImg2ImgPipeline,
+    MultiControlNetModel,
+    DPMSolverMultistepScheduler
+)
 import rasterio
 from rasterio.features import rasterize
 from shapely.geometry import shape
@@ -185,7 +194,8 @@ class DiffusionAugmenter:
                 model_id,
                 vae=vae,
                 safety_checker=None,
-                torch_dtype=self.dtype
+                torch_dtype=self.dtype,
+                variant="fp16" if self.dtype == torch.float16 else None
             )
             # Move to MPS after loading
             self.pipe.to(self.device)
@@ -195,11 +205,12 @@ class DiffusionAugmenter:
                 model_id,
                 vae=vae,
                 safety_checker=None,
-                torch_dtype=self.dtype
+                torch_dtype=self.dtype,
+                variant="fp16" if self.dtype == torch.float16 else None
             ).to(self.device)
         
-        # Use DDIM scheduler for better quality
-        self.pipe.scheduler = DDIMScheduler.from_config(self.pipe.scheduler.config)
+        # Use DPMSolverMultistepScheduler for better quality and faster sampling
+        self.pipe.scheduler = DPMSolverMultistepScheduler.from_config(self.pipe.scheduler.config)
         
         # Optimization for CUDA
         if "cuda" in self.device:
@@ -207,8 +218,8 @@ class DiffusionAugmenter:
                 self.pipe.enable_xformers_memory_efficient_attention()
                 print("Enabled xformers for memory-efficient attention")
             except ImportError:
-                print("xformers not available, using default attention mechanism")
-                pass
+                print("xformers not available, using attention slicing")
+                self.pipe.enable_attention_slicing()
             
         # MPS-specific optimizations
         if self.device == "mps":
@@ -294,7 +305,7 @@ class DiffusionAugmenter:
         # MPS-specific handling
         if self.device == "mps":
             # For MPS, we'll use a more conservative approach with fewer steps
-            mps_steps = min(num_inference_steps, 40)  # Limit steps for MPS
+            mps_steps = min(num_inference_steps, 75)  # Limit steps for MPS
             print(f"Using {mps_steps} steps for MPS compatibility (requested: {num_inference_steps})")
             
             try:
@@ -481,10 +492,7 @@ class ControlNetAugmenter(DiffusionAugmenter):
     def __init__(self, model_id="stabilityai/stable-diffusion-2-1-base", device=None):
         """
         Initialize ControlNet-based augmenter for better spatial alignment.
-        
-        Note: This module uses controlnet_aux which may generate PyTorch warnings about
-        torch.load security. These warnings are suppressed at the top of this file.
-        Future versions of controlnet_aux may address this issue.
+        Uses Hugging Face's ControlNetModel directly for better compatibility.
         """
         # Initialize parent class first
         super().__init__(model_id, device)
@@ -495,11 +503,46 @@ class ControlNetAugmenter(DiffusionAugmenter):
         # Check for MPS compatibility with ControlNet
         if self.device == "mps":
             print("Warning: ControlNet may have limited compatibility with MPS. Attempting to initialize...")
+            
+        # Identify the SD model version to use compatible ControlNet models
+        self.is_sd_xl = "xl" in model_id.lower() or "sdxl" in model_id.lower()
+        self.is_sd_2 = "2" in model_id.lower() and not self.is_sd_xl
+        self.is_sd_1 = not (self.is_sd_2 or self.is_sd_xl)
         
-        # Import libraries here to make them optional
+        print(f"Detected model version: {'SDXL' if self.is_sd_xl else 'SD 2.x' if self.is_sd_2 else 'SD 1.x'}")
+        
+        # Select appropriate ControlNet models based on detected SD version
+        if self.is_sd_xl:
+            canny_model_id = "lllyasviel/sd-controlnet-canny"
+            depth_model_id = "diffusers/controlnet-depth-sdxl-1.0"
+        elif self.is_sd_2:
+            # Use official diffusers ControlNet models for SD 2.1
+            canny_model_id = "lllyasviel/sd-controlnet-canny"
+            depth_model_id = "diffusers/controlnet-depth-sd21"
+            
+            # Fallback options if primary models fail
+            self.fallback_canny_models = [
+                "diffusers/controlnet-canny-sd21", 
+                "diffusers/sd21-controlnet-canny",  # Alternative naming pattern
+                "lllyasviel/sd-controlnet-canny"    # May work with some adaptation
+            ]
+            
+            self.fallback_depth_models = [
+                "diffusers/controlnet-depth-sd21",
+                "diffusers/sd21-controlnet-depth",  # Alternative naming pattern
+                "lllyasviel/sd-controlnet-depth"    # May work with some adaptation
+            ]
+        else:
+            # Default to SD 1.5 models
+            canny_model_id = "lllyasviel/sd-controlnet-canny"
+            depth_model_id = "lllyasviel/sd-controlnet-depth"
+            
+        print(f"Using ControlNet models: \n- Canny: {canny_model_id}\n- Depth: {depth_model_id}")
+        
         try:
-            from diffusers import ControlNetModel, StableDiffusionControlNetPipeline, MultiControlNetModel
-            from controlnet_aux import CannyDetector, OpenposeDetector, MidasDetector, HEDdetector
+            # Import CV2 for edge detection
+            import cv2
+            self.cv2 = cv2
             
             # Initialize multiple control models for better precision
             if self.device == "mps":
@@ -507,15 +550,16 @@ class ControlNetAugmenter(DiffusionAugmenter):
                 try:
                     print("Initializing single ControlNet for MPS compatibility...")
                     controlnet = ControlNetModel.from_pretrained(
-                        "lllyasviel/sd-controlnet-canny", torch_dtype=self.dtype
+                        canny_model_id, torch_dtype=self.dtype
                     )
                     
                     # New pipeline on CPU first for MPS
-                    self.pipe = StableDiffusionControlNetPipeline.from_pretrained(
+                    self.pipe = StableDiffusionControlNetImg2ImgPipeline.from_pretrained(
                         model_id,
                         controlnet=controlnet,
                         safety_checker=None,
-                        torch_dtype=self.dtype
+                        torch_dtype=self.dtype,
+                        variant="fp16" if self.dtype == torch.float16 else None
                     )
                     
                     # Then move to MPS
@@ -535,73 +579,62 @@ class ControlNetAugmenter(DiffusionAugmenter):
                 # For other devices, try multi-control first
                 try:
                     # Edge detection control
+                    print(f"Loading canny ControlNet from {canny_model_id}")
                     controlnet_canny = ControlNetModel.from_pretrained(
-                        "lllyasviel/sd-controlnet-canny", torch_dtype=self.dtype
+                        canny_model_id, torch_dtype=self.dtype
                     ).to(self.device)
                     
-                    # Structure preservation control
-                    controlnet_depth = ControlNetModel.from_pretrained(
-                        "lllyasviel/sd-controlnet-depth", torch_dtype=self.dtype
-                    ).to(self.device)
-                    
-                    # Combine control models
-                    controlnet = MultiControlNetModel([controlnet_canny, controlnet_depth])
-                    
-                    # Replace the pipeline with ControlNet pipeline
-                    self.pipe = StableDiffusionControlNetPipeline.from_pretrained(
-                        model_id,
-                        controlnet=controlnet,
-                        safety_checker=None,
-                        torch_dtype=self.dtype
-                    ).to(self.device)
-                    
-                    # Store information about control type
-                    self.is_multi_controlnet = True
-                    self.use_controlnet = True
-                    
-                except Exception as e:
-                    print(f"Multi-ControlNet initialization failed: {e}. Trying single ControlNet.")
+                    # Try multi-ControlNet only if both models load successfully
                     try:
-                        # Try with just a single controlnet
-                        controlnet = ControlNetModel.from_pretrained(
-                            "lllyasviel/sd-controlnet-canny", torch_dtype=self.dtype
+                        # Structure preservation control
+                        print(f"Loading depth ControlNet from {depth_model_id}")
+                        controlnet_depth = ControlNetModel.from_pretrained(
+                            depth_model_id, torch_dtype=self.dtype
                         ).to(self.device)
                         
-                        self.pipe = StableDiffusionControlNetPipeline.from_pretrained(
+                        # Combine control models
+                        controlnet = MultiControlNetModel([controlnet_canny, controlnet_depth])
+                        
+                        # Replace the pipeline with ControlNet pipeline
+                        self.pipe = StableDiffusionControlNetImg2ImgPipeline.from_pretrained(
                             model_id,
                             controlnet=controlnet,
                             safety_checker=None,
-                            torch_dtype=self.dtype
+                            torch_dtype=self.dtype,
+                            variant="fp16" if self.dtype == torch.float16 else None
+                        ).to(self.device)
+                        
+                        # Store information about control type
+                        self.is_multi_controlnet = True
+                        self.use_controlnet = True
+                        
+                    except Exception as e:
+                        print(f"Multi-ControlNet initialization failed: {e}. Trying single ControlNet.")
+                        # Fall back to just canny ControlNet which we already loaded successfully
+                        self.pipe = StableDiffusionControlNetImg2ImgPipeline.from_pretrained(
+                            model_id,
+                            controlnet=controlnet_canny,
+                            safety_checker=None,
+                            torch_dtype=self.dtype,
+                            variant="fp16" if self.dtype == torch.float16 else None
                         ).to(self.device)
                         
                         self.is_multi_controlnet = False
                         self.use_controlnet = True
-                    except Exception as e:
-                        print(f"Single ControlNet initialization failed: {e}. Falling back to regular diffusion.")
-                        self.is_multi_controlnet = False
-                        self.use_controlnet = False
-                        # Keep the original img2img pipeline
-                        self.pipe = self.img2img_pipe
+                        
+                except Exception as e:
+                    print(f"ControlNet initialization failed: {e}. Falling back to regular diffusion.")
+                    self.is_multi_controlnet = False
+                    self.use_controlnet = False
+                    # Keep the original img2img pipeline
+                    self.pipe = self.img2img_pipe
             
             # Only continue with controlnet setup if we successfully initialized it
             if self.use_controlnet:
-                # Use DDIM scheduler for better quality
-                self.pipe.scheduler = DDIMScheduler.from_config(self.pipe.scheduler.config)
-                
-                # Edge detector for generating control images
-                self.edge_detector = CannyDetector()
-                
-                # Depth estimator for structure preservation
-                try:
-                    self.depth_estimator = MidasDetector.from_pretrained("lllyasviel/Annotators")
-                except:
-                    print("Failed to load MiDaS depth estimator, falling back to HED")
-                    try:
-                        self.depth_estimator = HEDdetector.from_pretrained("lllyasviel/Annotators")
-                    except:
-                        print("Failed to load HED, will use edge detection for both controls")
-                        # Just use edge detector for both if both depth estimators fail
-                        self.depth_estimator = None
+                # Use improved scheduler
+                self.pipe.scheduler = DPMSolverMultistepScheduler.from_config(
+                    self.pipe.scheduler.config, use_karras_sigmas=True
+                )
                 
                 # Optimizations by device type
                 if "cuda" in self.device:
@@ -609,6 +642,7 @@ class ControlNetAugmenter(DiffusionAugmenter):
                         self.pipe.enable_xformers_memory_efficient_attention()
                     except Exception as e:
                         print(f"Couldn't enable xformers: {e}")
+                        self.pipe.enable_attention_slicing()
                 elif self.device == "mps":
                     self.pipe.enable_attention_slicing(slice_size="auto")
                 
@@ -626,10 +660,69 @@ class ControlNetAugmenter(DiffusionAugmenter):
             # Make sure we're using the img2img pipeline
             self.pipe = self.img2img_pipe
     
+    def _create_canny_control_image(self, image):
+        """
+        Create a Canny edge detection image for ControlNet input using OpenCV.
+        Replaces controlnet_aux dependency with direct OpenCV usage.
+        """
+        # Convert PIL image to numpy array
+        img_array = np.array(image)
+        
+        # Convert to grayscale
+        if len(img_array.shape) == 3 and img_array.shape[2] == 3:
+            gray = self.cv2.cvtColor(img_array, self.cv2.COLOR_RGB2GRAY)
+        else:
+            gray = img_array
+        
+        # Apply Canny edge detection
+        edges = self.cv2.Canny(gray, 100, 200)
+        
+        # Convert back to RGB (ControlNet expects 3-channel images)
+        edges_rgb = self.cv2.cvtColor(edges, self.cv2.COLOR_GRAY2RGB)
+        
+        # Convert to PIL
+        return Image.fromarray(edges_rgb)
+    
+    def _create_depth_control_image(self, image):
+        """
+        Create a simple depth map for ControlNet input using OpenCV.
+        Simplistic version replacing MidasDetector from controlnet_aux.
+        """
+        try:
+            # Convert PIL image to numpy array
+            img_array = np.array(image)
+            
+            # Convert to grayscale if needed
+            if len(img_array.shape) == 3 and img_array.shape[2] == 3:
+                gray = self.cv2.cvtColor(img_array, self.cv2.COLOR_RGB2GRAY)
+            else:
+                gray = img_array
+                
+            # Simple gradient-based depth approximation
+            # (this is a very simplistic approach - real depth estimation would use DNN models)
+            sobelx = self.cv2.Sobel(gray, self.cv2.CV_64F, 1, 0, ksize=3)
+            sobely = self.cv2.Sobel(gray, self.cv2.CV_64F, 0, 1, ksize=3)
+            
+            # Approximate depth as gradient magnitude
+            magnitude = np.sqrt(sobelx**2 + sobely**2)
+            
+            # Normalize and invert (closer objects are brighter in depth maps)
+            depth = 255 - np.uint8(255 * magnitude / np.max(magnitude))
+            
+            # Convert to RGB (ControlNet expects 3-channel images)
+            depth_rgb = self.cv2.cvtColor(depth, self.cv2.COLOR_GRAY2RGB)
+            
+            # Convert to PIL
+            return Image.fromarray(depth_rgb)
+            
+        except Exception as e:
+            print(f"Depth estimation failed: {e}, using edge detection instead")
+            return self._create_canny_control_image(image)
+    
     def generate_augmentation(self, 
                              image, 
                              augmentation_type, 
-                             strength=0.6,  # Reduced strength for better preservation
+                             strength=0.6,
                              guidance_scale=7.5, 
                              num_inference_steps=50,
                              seed=None):
@@ -637,7 +730,7 @@ class ControlNetAugmenter(DiffusionAugmenter):
         Generate augmentation using ControlNet for better spatial alignment.
         """
         # If ControlNet initialization failed, use parent class's pipeline
-        if not self.use_controlnet:
+        if not self.use_controlnet or not hasattr(self, 'cv2'):
             print("Using regular img2img diffusion (ControlNet not available)")
             # Make sure we're using the img2img pipeline
             self.pipe = self.img2img_pipe
@@ -654,12 +747,10 @@ class ControlNetAugmenter(DiffusionAugmenter):
             image = image.resize((target_size, target_size), Image.LANCZOS)
         
         # Set random seed if provided
+        generator = None
         if seed is not None:
-            torch.manual_seed(seed)
-            np.random.seed(seed)
-            # Set device-specific seed
-            if "cuda" in self.device:
-                torch.cuda.manual_seed(seed)
+            generator = torch.Generator(device=self.device if self.device != "mps" else "cpu")
+            generator.manual_seed(seed)
         
         # Determine terrain type for better prompting
         terrain_type = self._get_terrain_type(image)
@@ -689,74 +780,84 @@ class ControlNetAugmenter(DiffusionAugmenter):
         # Enhanced negative prompt for better precision
         enhanced_negative_prompt = "blurry, bad quality, distorted, unrealistic colors, text, watermark, changed layout, warped structures, distorted geography"
         
-        # Generate control images
+        # Generate control images using OpenCV instead of controlnet_aux
         try:
-            control_image1 = self.edge_detector(image, low_threshold=50, high_threshold=150)
+            # Create Canny edge control image
+            control_image1 = self._create_canny_control_image(image)
             
-            if hasattr(self, 'depth_estimator') and self.depth_estimator is not None:
-                try:
-                    control_image2 = self.depth_estimator(image)
-                except Exception as e:
-                    print(f"Depth estimation failed: {e}, using edge map for both controls")
-                    control_image2 = control_image1
-            else:
-                # If depth estimator wasn't initialized, use edge map
-                control_image2 = control_image1
+            # Create depth control image if needed
+            control_image2 = self._create_depth_control_image(image) if self.is_multi_controlnet else None
                 
             # Adjust steps for MPS
             actual_steps = num_inference_steps if self.device != "mps" else min(num_inference_steps, 40)
             
             # Different handling based on multi vs single controlnet
             if self.is_multi_controlnet:
-                # For MultiControlNet, try with list format for images
+                # For MultiControlNet
                 try:
                     print("Using MultiControlNet approach")
-                    # Duplicate image for each control
-                    image_list = [image] * 2
+                    # Use a list of control images
                     control_images = [control_image1, control_image2]
                     controlnet_conditioning_scale = [0.8, 0.7]  # Edge gets higher weight
                     
-                    with torch.no_grad():
+                    with torch.inference_mode():
                         output = self.pipe(
                             prompt=prompt,
-                            image=image_list,  # List format for MultiControlNet
-                            control_image=control_images,
+                            image=image,  # Original image as input
+                            control_image=control_images,  # List of control images
                             controlnet_conditioning_scale=controlnet_conditioning_scale,
                             strength=strength,
                             guidance_scale=guidance_scale,
                             num_inference_steps=actual_steps,
-                            negative_prompt=enhanced_negative_prompt
+                            negative_prompt=enhanced_negative_prompt,
+                            generator=generator
                         )
                     
-                    # Apply post-processing alignment
-                    augmented_image = output.images[0]
-                    aligned_image = self._align_images(image, augmented_image)
-                    return aligned_image
+                    # Return the generated image
+                    return output.images[0]
                     
                 except Exception as e:
                     print(f"MultiControlNet approach failed: {e}")
-                    # Fall back to standard img2img diffusion
-                    return self._fallback_to_img2img(
-                        image, augmentation_type, strength, guidance_scale, num_inference_steps, seed
-                    )
+                    # Try single ControlNet as fallback
+                    print("Falling back to single ControlNet approach")
+                    try:
+                        # Set flag to use single ControlNet next time
+                        self.is_multi_controlnet = False
+                        
+                        with torch.inference_mode():
+                            output = self.pipe(
+                                prompt=prompt,
+                                image=image,
+                                control_image=control_image1,
+                                strength=strength,
+                                guidance_scale=guidance_scale,
+                                num_inference_steps=actual_steps,
+                                negative_prompt=enhanced_negative_prompt,
+                                generator=generator
+                            )
+                        return output.images[0]
+                    except Exception as inner_e:
+                        print(f"Single ControlNet fallback also failed: {inner_e}")
+                        return self._fallback_to_img2img(
+                            image, augmentation_type, strength, guidance_scale, num_inference_steps, seed
+                        )
             else:
                 # For single ControlNet
                 try:
                     print("Using single ControlNet approach")
-                    with torch.no_grad():
+                    with torch.inference_mode():
                         output = self.pipe(
                             prompt=prompt,
-                            image=image,  # Single image
-                            control_image=control_image1, 
+                            image=image,  # Original image as input
+                            control_image=control_image1,  # Canny edge map 
                             strength=strength,
                             guidance_scale=guidance_scale,
                             num_inference_steps=actual_steps,
-                            negative_prompt=enhanced_negative_prompt
+                            negative_prompt=enhanced_negative_prompt,
+                            generator=generator
                         )
                     
-                    augmented_image = output.images[0]
-                    aligned_image = self._align_images(image, augmented_image)
-                    return aligned_image
+                    return output.images[0]
                     
                 except Exception as e:
                     print(f"Single ControlNet approach failed: {e}")
