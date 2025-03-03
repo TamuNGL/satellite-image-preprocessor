@@ -3,9 +3,16 @@ import json
 import torch
 import numpy as np
 import cv2
-from PIL import Image
+from PIL import Image, ImageFilter
 from diffusers import StableDiffusionPipeline, StableDiffusionControlNetImg2ImgPipeline, ControlNetModel
 from transformers import pipeline
+import random
+
+# Set a fixed seed for reproducibility (optional)
+seed = 42
+torch.manual_seed(seed)
+np.random.seed(seed)
+random.seed(seed)
 
 # Set device to MPS (for macOS), CUDA or CPU fallback
 if torch.backends.mps.is_available():
@@ -21,20 +28,20 @@ depth_device = 0 if device in ["cuda", "mps"] else -1
 # Load the advanced Canny ControlNet model (SD2.1–compatible)
 controlnet_canny = ControlNetModel.from_pretrained(
     "lllyasviel/sd-controlnet-canny", 
-    torch_dtype=torch.float16 if device != "cpu" else torch.float16
+    torch_dtype=torch.float16 if device != "cpu" else torch.float32  # use float32 for CPU
 )
 
 # Load the advanced Depth ControlNet model (SD2.1–compatible)
 controlnet_depth = ControlNetModel.from_pretrained(
     "lllyasviel/sd-controlnet-depth",
-    torch_dtype=torch.float16 if device != "cpu" else torch.float16
+    torch_dtype=torch.float16 if device != "cpu" else torch.float32
 )
 
 # Load the base Stable Diffusion model (v2.1)
 base_model_id = "stable-diffusion-v1-5/stable-diffusion-v1-5"
 base_pipe = StableDiffusionPipeline.from_pretrained(
     base_model_id, 
-    torch_dtype=torch.float16 if device != "cpu" else torch.float16
+    torch_dtype=torch.float16 if device != "cpu" else torch.float32
 )
 
 # Create a ControlNet pipeline with multiple control models
@@ -50,7 +57,10 @@ pipe = StableDiffusionControlNetImg2ImgPipeline(
 )
 
 pipe.to(device)
-pipe.enable_attention_slicing()
+
+# Enable memory efficient attention if available (especially for CUDA)
+if device == "cuda" and hasattr(pipe, "enable_xformers_memory_efficient_attention"):
+    pipe.enable_xformers_memory_efficient_attention()
 
 # Initialize depth estimator with proper device setting
 depth_estimator = pipeline("depth-estimation", model="Intel/dpt-hybrid-midas", device=depth_device)
@@ -76,15 +86,25 @@ for feature in geojson_data.get("features", []):
     if image_id:
         geojson_lookup[image_id] = feature
 
-def generate_control_image(pil_image, low_threshold=80, high_threshold=180):
+def generate_control_image(pil_image, low_threshold=None, high_threshold=None):
     """
-    Generate a control image using Canny edge detection with adjustable thresholds.
+    Generate a control image using Canny edge detection.
+    Applies a Gaussian blur to reduce noise, then uses dynamic thresholds if not provided.
     """
     image_np = np.array(pil_image)
     # Convert to grayscale
     image_gray = cv2.cvtColor(image_np, cv2.COLOR_RGB2GRAY)
-    # Apply Canny edge detection with dynamic thresholds
-    edges = cv2.Canny(image_gray, threshold1=low_threshold, threshold2=high_threshold)
+    
+    # Apply Gaussian blur for noise reduction
+    image_blurred = cv2.GaussianBlur(image_gray, (5, 5), 0)
+    
+    # Determine dynamic thresholds if not provided
+    if low_threshold is None or high_threshold is None:
+        median_val = np.median(image_blurred)
+        low_threshold = int(max(0, 0.66 * median_val))
+        high_threshold = int(min(255, 1.33 * median_val))
+    
+    edges = cv2.Canny(image_blurred, threshold1=low_threshold, threshold2=high_threshold)
     # Convert edges to a 3-channel PIL image
     control_image = Image.fromarray(edges).convert("RGB")
     return control_image
@@ -92,13 +112,16 @@ def generate_control_image(pil_image, low_threshold=80, high_threshold=180):
 def generate_depth_map(pil_image):
     """
     Generate a depth map using the depth estimator.
+    Uses percentile-based normalization to reduce outlier effects.
     """
     depth_result = depth_estimator(pil_image)
     depth_map = depth_result["depth"]
     
-    # Normalize depth map to 0-255 range
+    # Convert to numpy array and use percentiles for normalization
     depth_map = np.array(depth_map)
-    depth_map = (depth_map - depth_map.min()) / (depth_map.max() - depth_map.min() + 1e-8)
+    lower, upper = np.percentile(depth_map, 5), np.percentile(depth_map, 95)
+    depth_map = np.clip(depth_map, lower, upper)
+    depth_map = (depth_map - lower) / (upper - lower + 1e-8)
     depth_map = (depth_map * 255).astype(np.uint8)
     
     # Convert normalized depth map to a 3-channel image
@@ -122,18 +145,26 @@ for filename in os.listdir(images_dir):
         # Generate control images: one using Canny edge detection and one for depth
         canny_control = generate_control_image(original_image)
         depth_control = generate_depth_map(original_image)
+        
+        # (Optional) Save control images for debugging
+        # canny_control.save(os.path.join(output_dir, f"canny_{filename}"))
+        # depth_control.save(os.path.join(output_dir, f"depth_{filename}"))
 
-        # Generate augmented image using the ControlNet pipeline
-        augmented = pipe(
-            prompt=prompt,
-            # negative_prompt=negative_prompt,
-            image=original_image,
-            control_image=[canny_control, depth_control],  # Corresponds to the two ControlNet models
-            strength=0.5,             # Reduced strength to better preserve original details
-            guidance_scale=7.5,        # Added guidance scale to enforce prompt adherence
-            num_inference_steps=100,    # Increased steps for improved quality
-            controlnet_conditioning_scale=[0.6, 0.8]  # Fine-tuned control strengths for each model
-        ).images[0]
+        try:
+            # Generate augmented image using the ControlNet pipeline
+            augmented = pipe(
+                prompt=prompt,
+                negative_prompt=negative_prompt,
+                image=original_image,
+                control_image=[canny_control, depth_control],  # Corresponds to the two ControlNet models
+                strength=0.5,             # Reduced strength to better preserve original details
+                guidance_scale=7.5,       # Guidance scale to enforce prompt adherence
+                num_inference_steps=100,  # Increased steps for improved quality
+                controlnet_conditioning_scale=[0.6, 0.8]  # Fine-tuned control strengths for each model
+            ).images[0]
+        except Exception as e:
+            print(f"Error processing {filename}: {e}")
+            continue
 
         # Save augmented image
         output_path = os.path.join(output_dir, f"aug_{filename}")
