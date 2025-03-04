@@ -7,178 +7,347 @@ from PIL import Image, ImageFilter
 from diffusers import StableDiffusionPipeline, StableDiffusionControlNetImg2ImgPipeline, ControlNetModel
 from transformers import pipeline
 import random
+import argparse
+from tqdm import tqdm
+import logging
+from pathlib import Path
+import yaml
+from typing import List, Dict, Any, Tuple, Optional
 
-# Set a fixed seed for reproducibility (optional)
-seed = 42
-torch.manual_seed(seed)
-np.random.seed(seed)
-random.seed(seed)
-
-# Set device to MPS (for macOS), CUDA or CPU fallback
-if torch.backends.mps.is_available():
-    device = "mps"
-elif torch.cuda.is_available():
-    device = "cuda"
-else:
-    device = "cpu"
-
-# For transformers pipeline, set device index (CUDA/MPS: 0, CPU: -1)
-depth_device = 0 if device in ["cuda", "mps"] else -1
-
-# Load the advanced Canny ControlNet model (SD2.1–compatible)
-controlnet_canny = ControlNetModel.from_pretrained(
-    "lllyasviel/sd-controlnet-canny", 
-    torch_dtype=torch.float16 if device != "cpu" else torch.float32  # use float32 for CPU
+# Set up logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.StreamHandler(),
+        logging.FileHandler("augmentation.log")
+    ]
 )
+logger = logging.getLogger("satellite_augmentation")
 
-# Load the advanced Depth ControlNet model (SD2.1–compatible)
-controlnet_depth = ControlNetModel.from_pretrained(
-    "lllyasviel/sd-controlnet-depth",
-    torch_dtype=torch.float16 if device != "cpu" else torch.float32
-)
+# Default configuration
+DEFAULT_CONFIG = {
+    "seed": 42,
+    "base_model_id": "stable-diffusion-v1-5/stable-diffusion-v1-5",
+    "target_size": [512, 512],
+    "strength": 0.5,
+    "guidance_scale": 7.5,
+    "num_inference_steps": 100,
+    "augmentation_styles": {
+        "snow": {
+            "prompt": "Satellite image covered in snow, photo-realistic, detailed terrain",
+            "negative_prompt": "low quality, blurry, distorted, noisy",
+            "controlnet_conditioning_scale": [0.6, 0.8]
+        },
+        "night": {
+            "prompt": "Night-time satellite image, moonlit landscape, photo-realistic, detailed terrain",
+            "negative_prompt": "low quality, blurry, distorted, noisy, daylight",
+            "controlnet_conditioning_scale": [0.7, 0.7]
+        },
+        "cloudy": {
+            "prompt": "Satellite image with scattered clouds, photo-realistic, detailed terrain",
+            "negative_prompt": "low quality, blurry, distorted, noisy, complete cloud cover",
+            "controlnet_conditioning_scale": [0.6, 0.7]
+        },
+        "autumn": {
+            "prompt": "Satellite image in autumn, fall colors, photo-realistic, detailed terrain",
+            "negative_prompt": "low quality, blurry, distorted, noisy, snow, green vegetation",
+            "controlnet_conditioning_scale": [0.5, 0.7]
+        }
+    },
+    "images_dir": "images",
+    "geojson_path": "data/geojson_files/xView_train_sample_cropped.geojson",
+    "output_dir": "augmented_images",
+    "save_control_images": False,
+    "batch_size": 1
+}
 
-# Load the base Stable Diffusion model (v2.1)
-base_model_id = "stable-diffusion-v1-5/stable-diffusion-v1-5"
-base_pipe = StableDiffusionPipeline.from_pretrained(
-    base_model_id, 
-    torch_dtype=torch.float16 if device != "cpu" else torch.float32
-)
-
-# Create a ControlNet pipeline with multiple control models
-pipe = StableDiffusionControlNetImg2ImgPipeline(
-    vae=base_pipe.vae,
-    text_encoder=base_pipe.text_encoder,
-    tokenizer=base_pipe.tokenizer,
-    unet=base_pipe.unet,
-    scheduler=base_pipe.scheduler,
-    safety_checker=base_pipe.safety_checker if hasattr(base_pipe, "safety_checker") else None,
-    feature_extractor=base_pipe.feature_extractor if hasattr(base_pipe, "feature_extractor") else None,
-    controlnet=[controlnet_canny, controlnet_depth]  # Using both Canny and Depth ControlNets
-)
-
-pipe.to(device)
-
-# Enable memory efficient attention if available (especially for CUDA)
-if device == "cuda" and hasattr(pipe, "enable_xformers_memory_efficient_attention"):
-    pipe.enable_xformers_memory_efficient_attention()
-
-# Initialize depth estimator with proper device setting
-depth_estimator = pipeline("depth-estimation", model="Intel/dpt-hybrid-midas", device=depth_device)
-
-# Augmentation prompts for improved quality
-prompt = "Satellite image covered in snow, photo-realistic, detailed terrain"
-negative_prompt = "low quality, blurry, distorted, noisy"
-
-# Paths to your image dataset and GeoJSON metadata
-images_dir = "images"  # e.g., images in .tif or .png format
-geojson_path = "data/geojson_files/xView_train_sample_cropped.geojson"
-output_dir = "augmented_images"
-os.makedirs(output_dir, exist_ok=True)
-
-# Load GeoJSON data
-with open(geojson_path, "r") as f:
-    geojson_data = json.load(f)
-
-# Create a lookup dictionary for GeoJSON features keyed by image_id or filename
-geojson_lookup = {}
-for feature in geojson_data.get("features", []):
-    image_id = feature["properties"].get("image_id")
-    if image_id:
-        geojson_lookup[image_id] = feature
-
-def generate_control_image(pil_image, low_threshold=None, high_threshold=None):
-    """
-    Generate a control image using Canny edge detection.
-    Applies a Gaussian blur to reduce noise, then uses dynamic thresholds if not provided.
-    """
-    image_np = np.array(pil_image)
-    # Convert to grayscale
-    image_gray = cv2.cvtColor(image_np, cv2.COLOR_RGB2GRAY)
+class SatelliteAugmenter:
+    def __init__(self, config: Dict[str, Any]):
+        self.config = config
+        self.set_seed(config["seed"])
+        self.setup_device()
+        self.load_models()
+        self.prepare_directories()
+        
+    def set_seed(self, seed: int):
+        """Set seeds for reproducibility"""
+        torch.manual_seed(seed)
+        np.random.seed(seed)
+        random.seed(seed)
+        
+    def setup_device(self):
+        """Set up the appropriate device for computation"""
+        if torch.backends.mps.is_available():
+            self.device = "mps"
+        elif torch.cuda.is_available():
+            self.device = "cuda"
+        else:
+            self.device = "cpu"
+        
+        self.depth_device = 0 if self.device in ["cuda", "mps"] else -1
+        logger.info(f"Using device: {self.device}")
+        
+    def load_models(self):
+        """Load the required models for image augmentation"""
+        logger.info("Loading models...")
+        dtype = torch.float16 if self.device != "cpu" else torch.float32
+        
+        # Load ControlNet models
+        self.controlnet_canny = ControlNetModel.from_pretrained(
+            "lllyasviel/sd-controlnet-canny", 
+            torch_dtype=dtype
+        )
+        
+        self.controlnet_depth = ControlNetModel.from_pretrained(
+            "lllyasviel/sd-controlnet-depth",
+            torch_dtype=dtype
+        )
+        
+        # Load base model
+        base_pipe = StableDiffusionPipeline.from_pretrained(
+            self.config["base_model_id"], 
+            torch_dtype=dtype
+        )
+        
+        # Create pipeline with multiple control models
+        self.pipe = StableDiffusionControlNetImg2ImgPipeline(
+            vae=base_pipe.vae,
+            text_encoder=base_pipe.text_encoder,
+            tokenizer=base_pipe.tokenizer,
+            unet=base_pipe.unet,
+            scheduler=base_pipe.scheduler,
+            safety_checker=base_pipe.safety_checker if hasattr(base_pipe, "safety_checker") else None,
+            feature_extractor=base_pipe.feature_extractor if hasattr(base_pipe, "feature_extractor") else None,
+            controlnet=[self.controlnet_canny, self.controlnet_depth]
+        )
+        
+        self.pipe.to(self.device)
+        
+        # Enable memory optimizations
+        if self.device == "cuda" and hasattr(self.pipe, "enable_xformers_memory_efficient_attention"):
+            self.pipe.enable_xformers_memory_efficient_attention()
+        
+        # Load depth estimator
+        logger.info("Loading depth estimator...")
+        self.depth_estimator = pipeline("depth-estimation", model="Intel/dpt-hybrid-midas", device=self.depth_device)
+        logger.info("All models loaded successfully")
+        
+    def prepare_directories(self):
+        """Create output directories"""
+        for style in self.config["augmentation_styles"].keys():
+            style_dir = os.path.join(self.config["output_dir"], style)
+            os.makedirs(style_dir, exist_ok=True)
+            
+        if self.config["save_control_images"]:
+            os.makedirs(os.path.join(self.config["output_dir"], "control_images"), exist_ok=True)
     
-    # Apply Gaussian blur for noise reduction
-    image_blurred = cv2.GaussianBlur(image_gray, (5, 5), 0)
-    
-    # Determine dynamic thresholds if not provided
-    if low_threshold is None or high_threshold is None:
-        median_val = np.median(image_blurred)
-        low_threshold = int(max(0, 0.66 * median_val))
-        high_threshold = int(min(255, 1.33 * median_val))
-    
-    edges = cv2.Canny(image_blurred, threshold1=low_threshold, threshold2=high_threshold)
-    # Convert edges to a 3-channel PIL image
-    control_image = Image.fromarray(edges).convert("RGB")
-    return control_image
+    def generate_control_image(self, pil_image, low_threshold=None, high_threshold=None):
+        """Generate a control image using Canny edge detection"""
+        image_np = np.array(pil_image)
+        # Convert to grayscale
+        image_gray = cv2.cvtColor(image_np, cv2.COLOR_RGB2GRAY)
+        
+        # Apply Gaussian blur for noise reduction
+        image_blurred = cv2.GaussianBlur(image_gray, (5, 5), 0)
+        
+        # Determine dynamic thresholds if not provided
+        if low_threshold is None or high_threshold is None:
+            median_val = np.median(image_blurred)
+            low_threshold = int(max(0, 0.66 * median_val))
+            high_threshold = int(min(255, 1.33 * median_val))
+        
+        edges = cv2.Canny(image_blurred, threshold1=low_threshold, threshold2=high_threshold)
+        # Convert edges to a 3-channel PIL image
+        control_image = Image.fromarray(edges).convert("RGB")
+        return control_image
 
-def generate_depth_map(pil_image):
-    """
-    Generate a depth map using the depth estimator.
-    Uses percentile-based normalization to reduce outlier effects.
-    """
-    depth_result = depth_estimator(pil_image)
-    depth_map = depth_result["depth"]
+    def generate_depth_map(self, pil_image):
+        """Generate a depth map using the depth estimator"""
+        depth_result = self.depth_estimator(pil_image)
+        depth_map = depth_result["depth"]
+        
+        # Convert to numpy array and use percentiles for normalization
+        depth_map = np.array(depth_map)
+        lower, upper = np.percentile(depth_map, 5), np.percentile(depth_map, 95)
+        depth_map = np.clip(depth_map, lower, upper)
+        depth_map = (depth_map - lower) / (upper - lower + 1e-8)
+        depth_map = (depth_map * 255).astype(np.uint8)
+        
+        # Convert normalized depth map to a 3-channel image
+        depth_map_rgb = Image.fromarray(depth_map).convert("RGB")
+        return depth_map_rgb
     
-    # Convert to numpy array and use percentiles for normalization
-    depth_map = np.array(depth_map)
-    lower, upper = np.percentile(depth_map, 5), np.percentile(depth_map, 95)
-    depth_map = np.clip(depth_map, lower, upper)
-    depth_map = (depth_map - lower) / (upper - lower + 1e-8)
-    depth_map = (depth_map * 255).astype(np.uint8)
-    
-    # Convert normalized depth map to a 3-channel image
-    depth_map_rgb = Image.fromarray(depth_map).convert("RGB")
-    return depth_map_rgb
-
-# Iterate over images in the dataset and apply augmentation
-for filename in os.listdir(images_dir):
-    if filename.lower().endswith((".png", ".jpg", ".tif", ".jpeg")):
-        image_path = os.path.join(images_dir, filename)
+    def process_image(self, image_path: str, style: str) -> Tuple[str, bool]:
+        """Process a single image with the specified augmentation style"""
+        filename = os.path.basename(image_path)
+        style_config = self.config["augmentation_styles"][style]
+        output_path = os.path.join(self.config["output_dir"], style, f"{style}_{filename}")
+        
+        # Skip if already processed
+        if os.path.exists(output_path):
+            return output_path, False
+        
         try:
             original_image = Image.open(image_path).convert("RGB")
-        except Exception as e:
-            print(f"Error loading {filename}: {e}")
-            continue
-
-        # Resize image if necessary (e.g., to 512x512)
-        target_size = (512, 512)
-        original_image = original_image.resize(target_size)
-        
-        # Generate control images: one using Canny edge detection and one for depth
-        canny_control = generate_control_image(original_image)
-        depth_control = generate_depth_map(original_image)
-        
-        # (Optional) Save control images for debugging
-        # canny_control.save(os.path.join(output_dir, f"canny_{filename}"))
-        # depth_control.save(os.path.join(output_dir, f"depth_{filename}"))
-
-        try:
-            # Generate augmented image using the ControlNet pipeline
-            augmented = pipe(
-                prompt=prompt,
-                negative_prompt=negative_prompt,
+            target_size = tuple(self.config["target_size"])
+            original_image = original_image.resize(target_size)
+            
+            # Generate control images
+            canny_control = self.generate_control_image(original_image)
+            depth_control = self.generate_depth_map(original_image)
+            
+            # Save control images if configured
+            if self.config["save_control_images"]:
+                control_dir = os.path.join(self.config["output_dir"], "control_images")
+                canny_control.save(os.path.join(control_dir, f"canny_{filename}"))
+                depth_control.save(os.path.join(control_dir, f"depth_{filename}"))
+            
+            # Generate augmented image
+            augmented = self.pipe(
+                prompt=style_config["prompt"],
+                negative_prompt=style_config["negative_prompt"],
                 image=original_image,
-                control_image=[canny_control, depth_control],  # Corresponds to the two ControlNet models
-                strength=0.5,             # Reduced strength to better preserve original details
-                guidance_scale=7.5,       # Guidance scale to enforce prompt adherence
-                num_inference_steps=100,  # Increased steps for improved quality
-                controlnet_conditioning_scale=[0.6, 0.8]  # Fine-tuned control strengths for each model
+                control_image=[canny_control, depth_control],
+                strength=self.config["strength"],
+                guidance_scale=self.config["guidance_scale"],
+                num_inference_steps=self.config["num_inference_steps"],
+                controlnet_conditioning_scale=style_config["controlnet_conditioning_scale"]
             ).images[0]
+            
+            # Save augmented image
+            augmented.save(output_path)
+            return output_path, True
+            
         except Exception as e:
-            print(f"Error processing {filename}: {e}")
-            continue
+            logger.error(f"Error processing {filename} with style {style}: {e}")
+            return None, False
+    
+    def update_geojson(self, geojson_data: Dict[str, Any], augmented_images: Dict[str, List[str]]):
+        """Update GeoJSON with augmentation information"""
+        for feature in geojson_data.get("features", []):
+            image_id = feature["properties"].get("image_id", "")
+            if image_id in augmented_images:
+                feature["properties"]["augmentations"] = augmented_images[image_id]
+        
+        # Save updated GeoJSON
+        for style in self.config["augmentation_styles"].keys():
+            updated_geojson_path = os.path.join(self.config["output_dir"], f"metadata_{style}.geojson")
+            with open(updated_geojson_path, "w") as f:
+                json.dump(geojson_data, f, indent=2)
+            logger.info(f"Saved updated GeoJSON for {style} to {updated_geojson_path}")
+    
+    def run(self, styles: Optional[List[str]] = None):
+        """Run the augmentation pipeline"""
+        if styles is None:
+            styles = list(self.config["augmentation_styles"].keys())
+        
+        # Load GeoJSON data
+        geojson_data = None
+        geojson_path = self.config["geojson_path"]
+        if os.path.exists(geojson_path):
+            try:
+                with open(geojson_path, "r") as f:
+                    geojson_data = json.load(f)
+                logger.info(f"Loaded GeoJSON from {geojson_path}")
+            except Exception as e:
+                logger.error(f"Error loading GeoJSON: {e}")
+        
+        # Find all image files
+        images_dir = self.config["images_dir"]
+        image_files = []
+        for ext in [".png", ".jpg", ".tif", ".jpeg"]:
+            image_files.extend(list(Path(images_dir).glob(f"*{ext}")))
+            image_files.extend(list(Path(images_dir).glob(f"*{ext.upper()}")))
+        
+        logger.info(f"Found {len(image_files)} images to process")
+        
+        # Process images with each style
+        augmented_images = {}
+        for style in styles:
+            logger.info(f"Processing style: {style}")
+            style_dir = os.path.join(self.config["output_dir"], style)
+            os.makedirs(style_dir, exist_ok=True)
+            
+            for image_path in tqdm(image_files, desc=f"Applying {style} style"):
+                image_id = os.path.basename(image_path)
+                output_path, success = self.process_image(str(image_path), style)
+                
+                if success:
+                    if image_id not in augmented_images:
+                        augmented_images[image_id] = []
+                    augmented_images[image_id].append({
+                        "style": style,
+                        "path": output_path
+                    })
+        
+        # Update GeoJSON if available
+        if geojson_data:
+            self.update_geojson(geojson_data, augmented_images)
+        
+        logger.info("Augmentation pipeline completed successfully")
+        return augmented_images
 
-        # Save augmented image
-        output_path = os.path.join(output_dir, f"aug_{filename}")
-        augmented.save(output_path)
-        print(f"Saved augmented image to {output_path}")
 
-        # (Optional) Update GeoJSON metadata for the image
-        feature_key = filename  # Adjust key extraction if necessary
-        if feature_key in geojson_lookup:
-            geojson_lookup[feature_key]["properties"]["augmentation"] = "snow"
-            geojson_lookup[feature_key]["properties"]["augmented_path"] = output_path
+def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
+    """Load configuration from YAML file or use defaults"""
+    config = DEFAULT_CONFIG.copy()
+    
+    if config_path and os.path.exists(config_path):
+        try:
+            with open(config_path, 'r') as f:
+                user_config = yaml.safe_load(f)
+                
+            # Merge user config with defaults
+            for key, value in user_config.items():
+                if key in config and isinstance(config[key], dict) and isinstance(value, dict):
+                    config[key].update(value)
+                else:
+                    config[key] = value
+            
+            logger.info(f"Loaded configuration from {config_path}")
+        except Exception as e:
+            logger.error(f"Error loading configuration: {e}")
+    
+    return config
 
-# Save updated GeoJSON metadata with augmentation info
-updated_geojson_path = os.path.join(output_dir, "updated_metadata.geojson")
-with open(updated_geojson_path, "w") as f:
-    json.dump(geojson_data, f, indent=2)
-print(f"Saved updated GeoJSON metadata to {updated_geojson_path}")
+
+def parse_arguments():
+    """Parse command line arguments"""
+    parser = argparse.ArgumentParser(description="Satellite Image Augmentation Pipeline")
+    parser.add_argument("--config", type=str, help="Path to configuration YAML file")
+    parser.add_argument("--images", type=str, help="Path to images directory")
+    parser.add_argument("--output", type=str, help="Output directory")
+    parser.add_argument("--geojson", type=str, help="Path to GeoJSON metadata file")
+    parser.add_argument("--styles", type=str, nargs='+', 
+                        help="Augmentation styles to apply (e.g., snow night cloudy)")
+    parser.add_argument("--save-control-images", action="store_true", 
+                        help="Save control images for debugging")
+    args = parser.parse_args()
+    return args
+
+
+def main():
+    """Main entry point"""
+    args = parse_arguments()
+    
+    # Load configuration
+    config = load_config(args.config)
+    
+    # Override config with command line arguments
+    if args.images:
+        config["images_dir"] = args.images
+    if args.output:
+        config["output_dir"] = args.output
+    if args.geojson:
+        config["geojson_path"] = args.geojson
+    if args.save_control_images:
+        config["save_control_images"] = True
+    
+    # Initialize and run augmenter
+    augmenter = SatelliteAugmenter(config)
+    augmenter.run(styles=args.styles)
+
+
+if __name__ == "__main__":
+    main()
