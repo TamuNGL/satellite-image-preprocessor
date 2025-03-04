@@ -1,0 +1,45 @@
+# Satellite Image Augmentation Configuration
+
+# Basic settings
+seed: 42
+base_model_id: "stable-diffusion-v1-5/stable-diffusion-v1-5"
+target_size: [512, 512]
+strength: 0.7
+guidance_scale: 10.0
+num_inference_steps: 100
+
+# File paths
+images_dir: "images"
+geojson_path: "data/geojson_files/xView_train_sample_cropped.geojson"
+output_dir: "augmented_images"
+save_control_images: false
+
+# Processing options
+batch_size: 1
+
+# Augmentation styles
+augmentation_styles:
+  snow:
+    prompt: "Satellite image covered in snow, photo-realistic"
+    negative_prompt: "low quality, blurry, distorted, noisy"
+    controlnet_conditioning_scale: [0.6, 0.8]
+  
+  night:
+    prompt: "Night-time satellite image, moonlit landscape, photo-realistic"
+    negative_prompt: "low quality, blurry, distorted, noisy, daylight"
+    controlnet_conditioning_scale: [0.7, 0.7]
+  
+  cloudy:
+    prompt: "Satellite image with scattered clouds, photo-realistic"
+    negative_prompt: "low quality, blurry, distorted, noisy, complete cloud cover"
+    controlnet_conditioning_scale: [0.6, 0.7]
+  
+  autumn:
+    prompt: "Satellite image in autumn, fall colors, photo-realistic"
+    negative_prompt: "low quality, blurry, distorted, noisy, snow, green vegetation"
+    controlnet_conditioning_scale: [0.5, 0.7]
+  
+  flooded:
+    prompt: "Flooded satellite image, water covering parts of the terrain, photo-realistic, detailed"
+    negative_prompt: "low quality, blurry, distorted, noisy, dry land"
+    controlnet_conditioning_scale: [0.6, 0.8]
