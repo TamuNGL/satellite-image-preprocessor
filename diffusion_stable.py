@@ -260,21 +260,18 @@ class SatelliteAugmenter:
     def _generate_mlsd_control(self, pil_image: Image.Image, params: Dict[str, Any]) -> Image.Image:
         """Generate a control image using MLSD (Line detection)"""
         # Placeholder for MLSD implementation
-        # In a real implementation, you would use a line detection model here
         logger.warning("MLSD controlnet not fully implemented")
         return pil_image
         
     def _generate_scribble_control(self, pil_image: Image.Image, params: Dict[str, Any]) -> Image.Image:
         """Generate a scribble control image"""
         # Placeholder for scribble implementation
-        # You could convert edges to scribble-like drawings
         logger.warning("Scribble controlnet not fully implemented")
         return pil_image
         
     def _generate_pose_control(self, pil_image: Image.Image, params: Dict[str, Any]) -> Image.Image:
         """Generate a pose control image"""
         # Placeholder for pose implementation
-        # In a real implementation, you would use a pose estimation model
         logger.warning("Pose controlnet not fully implemented")
         return pil_image
         
