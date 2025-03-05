@@ -58,16 +58,6 @@ DEFAULT_CONFIG = {
             "negative_prompt": "low quality, blurry, distorted, noisy",
             "controlnet_conditioning_scale": [0.6, 0.8]
         },
-        "night": {
-            "prompt": "Night-time satellite image, moonlit landscape, photo-realistic, detailed terrain",
-            "negative_prompt": "low quality, blurry, distorted, noisy, daylight",
-            "controlnet_conditioning_scale": [0.7, 0.7]
-        },
-        "cloudy": {
-            "prompt": "Satellite image with scattered clouds, photo-realistic, detailed terrain",
-            "negative_prompt": "low quality, blurry, distorted, noisy, complete cloud cover",
-            "controlnet_conditioning_scale": [0.6, 0.7]
-        },
         "autumn": {
             "prompt": "Satellite image in autumn, fall colors, photo-realistic, detailed terrain",
             "negative_prompt": "low quality, blurry, distorted, noisy, snow, green vegetation",
