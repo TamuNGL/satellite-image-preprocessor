@@ -4,7 +4,7 @@
 seed: 42
 base_model_id: "stable-diffusion-v1-5/stable-diffusion-v1-5"
 target_size: [512, 512]
-strength: 0.7
+strength: 0.5
 guidance_scale: 10.0
 num_inference_steps: 100
 
@@ -16,6 +16,21 @@ save_control_images: false
 
 # Processing options
 batch_size: 1
+
+# Controlnet configuration
+controlnets:
+  - type: "canny"
+    model_path: "lllyasviel/sd-controlnet-canny"
+    parameters:
+      low_threshold: 100
+      high_threshold: 200
+      blur_size: [5, 5]
+  
+  - type: "depth"
+    model_path: "lllyasviel/sd-controlnet-depth"
+    parameters:
+      lower_percentile: 5
+      upper_percentile: 95
 
 # Augmentation styles
 augmentation_styles:

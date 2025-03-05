@@ -12,7 +12,7 @@ from tqdm import tqdm
 import logging
 from pathlib import Path
 import yaml
-from typing import List, Dict, Any, Tuple, Optional
+from typing import List, Dict, Any, Tuple, Optional, Union, Callable
 
 # Set up logging
 logging.basicConfig(
@@ -33,6 +33,25 @@ DEFAULT_CONFIG = {
     "strength": 0.5,
     "guidance_scale": 7.5,
     "num_inference_steps": 100,
+    "controlnets": [
+        {
+            "type": "canny",
+            "model_path": "lllyasviel/sd-controlnet-canny",
+            "parameters": {
+                "low_threshold": 100,
+                "high_threshold": 200,
+                "blur_size": [5, 5]
+            }
+        },
+        {
+            "type": "depth",
+            "model_path": "lllyasviel/sd-controlnet-depth",
+            "parameters": {
+                "lower_percentile": 5,
+                "upper_percentile": 95
+            }
+        }
+    ],
     "augmentation_styles": {
         "snow": {
             "prompt": "Satellite image covered in snow, photo-realistic, detailed terrain",
@@ -93,16 +112,33 @@ class SatelliteAugmenter:
         logger.info("Loading models...")
         dtype = torch.float16 if self.device != "cpu" else torch.float32
         
-        # Load ControlNet models
-        self.controlnet_canny = ControlNetModel.from_pretrained(
-            "lllyasviel/sd-controlnet-canny", 
-            torch_dtype=dtype
-        )
+        # Load ControlNet models based on configuration
+        self.controlnets = []
+        self.controlnet_types = []
         
-        self.controlnet_depth = ControlNetModel.from_pretrained(
-            "lllyasviel/sd-controlnet-depth",
-            torch_dtype=dtype
-        )
+        for controlnet_config in self.config.get("controlnets", []):
+            model_path = controlnet_config.get("model_path")
+            controlnet_type = controlnet_config.get("type")
+            
+            if not model_path or not controlnet_type:
+                logger.warning(f"Skipping controlnet with missing configuration: {controlnet_config}")
+                continue
+            
+            logger.info(f"Loading controlnet {controlnet_type} from {model_path}")
+            controlnet = ControlNetModel.from_pretrained(
+                model_path,
+                torch_dtype=dtype
+            )
+            self.controlnets.append(controlnet)
+            self.controlnet_types.append(controlnet_type)
+        
+        if not self.controlnets:
+            logger.warning("No controlnets configured. Using default controlnets.")
+            self.controlnet_types = ["canny", "depth"]
+            self.controlnets = [
+                ControlNetModel.from_pretrained("lllyasviel/sd-controlnet-canny", torch_dtype=dtype),
+                ControlNetModel.from_pretrained("lllyasviel/sd-controlnet-depth", torch_dtype=dtype)
+            ]
         
         # Load base model
         base_pipe = StableDiffusionPipeline.from_pretrained(
@@ -110,7 +146,7 @@ class SatelliteAugmenter:
             torch_dtype=dtype
         )
         
-        # Create pipeline with multiple control models
+        # Create pipeline with configured control models
         self.pipe = StableDiffusionControlNetImg2ImgPipeline(
             vae=base_pipe.vae,
             text_encoder=base_pipe.text_encoder,
@@ -119,7 +155,7 @@ class SatelliteAugmenter:
             scheduler=base_pipe.scheduler,
             safety_checker=base_pipe.safety_checker if hasattr(base_pipe, "safety_checker") else None,
             feature_extractor=base_pipe.feature_extractor if hasattr(base_pipe, "feature_extractor") else None,
-            controlnet=[self.controlnet_canny, self.controlnet_depth]
+            controlnet=self.controlnets
         )
         
         self.pipe.to(self.device)
@@ -128,9 +164,12 @@ class SatelliteAugmenter:
         if self.device == "cuda" and hasattr(self.pipe, "enable_xformers_memory_efficient_attention"):
             self.pipe.enable_xformers_memory_efficient_attention()
         
-        # Load depth estimator
-        logger.info("Loading depth estimator...")
-        self.depth_estimator = pipeline("depth-estimation", model="Intel/dpt-hybrid-midas", device=self.depth_device)
+        # Load depth estimator if a depth controlnet is configured
+        if "depth" in self.controlnet_types:
+            logger.info("Loading depth estimator...")
+            self.depth_estimator = pipeline("depth-estimation", model="Intel/dpt-hybrid-midas", device=self.depth_device)
+        
+        logger.info(f"Loaded {len(self.controlnets)} controlnets: {', '.join(self.controlnet_types)}")
         logger.info("All models loaded successfully")
         
     def prepare_directories(self):
@@ -142,16 +181,48 @@ class SatelliteAugmenter:
         if self.config["save_control_images"]:
             os.makedirs(os.path.join(self.config["output_dir"], "control_images"), exist_ok=True)
     
-    def generate_control_image(self, pil_image, low_threshold=None, high_threshold=None):
+    def generate_control_image(self, pil_image, controlnet_type: str) -> Image.Image:
+        """Generate a control image based on controlnet type"""
+        # Find the controlnet config
+        controlnet_config = next((c for c in self.config.get("controlnets", []) 
+                                if c.get("type") == controlnet_type), {})
+        params = controlnet_config.get("parameters", {})
+        
+        if controlnet_type == "canny":
+            return self._generate_canny_control(pil_image, params)
+        elif controlnet_type == "depth":
+            return self._generate_depth_control(pil_image, params)
+        elif controlnet_type == "mlsd":
+            return self._generate_mlsd_control(pil_image, params)
+        elif controlnet_type == "scribble":
+            return self._generate_scribble_control(pil_image, params)
+        elif controlnet_type == "pose":
+            return self._generate_pose_control(pil_image, params)
+        elif controlnet_type == "normal":
+            return self._generate_normal_control(pil_image, params)
+        elif controlnet_type == "segmentation":
+            return self._generate_segmentation_control(pil_image, params)
+        else:
+            logger.warning(f"Unknown controlnet type: {controlnet_type}. Using canny as fallback.")
+            return self._generate_canny_control(pil_image, {})
+    
+    def _generate_canny_control(self, pil_image: Image.Image, params: Dict[str, Any]) -> Image.Image:
         """Generate a control image using Canny edge detection"""
         image_np = np.array(pil_image)
         # Convert to grayscale
         image_gray = cv2.cvtColor(image_np, cv2.COLOR_RGB2GRAY)
         
         # Apply Gaussian blur for noise reduction
-        image_blurred = cv2.GaussianBlur(image_gray, (5, 5), 0)
+        blur_size = params.get("blur_size", [5, 5])
+        if not isinstance(blur_size, list) or len(blur_size) != 2:
+            blur_size = [5, 5]
         
-        # Determine dynamic thresholds if not provided
+        image_blurred = cv2.GaussianBlur(image_gray, tuple(blur_size), 0)
+        
+        # Use configured thresholds or compute dynamically
+        low_threshold = params.get("low_threshold")
+        high_threshold = params.get("high_threshold")
+        
         if low_threshold is None or high_threshold is None:
             median_val = np.median(image_blurred)
             low_threshold = int(max(0, 0.66 * median_val))
@@ -162,14 +233,22 @@ class SatelliteAugmenter:
         control_image = Image.fromarray(edges).convert("RGB")
         return control_image
 
-    def generate_depth_map(self, pil_image):
+    def _generate_depth_control(self, pil_image: Image.Image, params: Dict[str, Any]) -> Image.Image:
         """Generate a depth map using the depth estimator"""
+        if not hasattr(self, "depth_estimator"):
+            logger.error("Depth estimator not loaded but depth controlnet requested")
+            # Return a blank image as fallback
+            return Image.new('RGB', pil_image.size, color=(0, 0, 0))
+            
         depth_result = self.depth_estimator(pil_image)
         depth_map = depth_result["depth"]
         
         # Convert to numpy array and use percentiles for normalization
         depth_map = np.array(depth_map)
-        lower, upper = np.percentile(depth_map, 5), np.percentile(depth_map, 95)
+        lower = params.get("lower_percentile", 5)
+        upper = params.get("upper_percentile", 95)
+        
+        lower, upper = np.percentile(depth_map, lower), np.percentile(depth_map, upper)
         depth_map = np.clip(depth_map, lower, upper)
         depth_map = (depth_map - lower) / (upper - lower + 1e-8)
         depth_map = (depth_map * 255).astype(np.uint8)
@@ -177,6 +256,39 @@ class SatelliteAugmenter:
         # Convert normalized depth map to a 3-channel image
         depth_map_rgb = Image.fromarray(depth_map).convert("RGB")
         return depth_map_rgb
+        
+    def _generate_mlsd_control(self, pil_image: Image.Image, params: Dict[str, Any]) -> Image.Image:
+        """Generate a control image using MLSD (Line detection)"""
+        # Placeholder for MLSD implementation
+        # In a real implementation, you would use a line detection model here
+        logger.warning("MLSD controlnet not fully implemented")
+        return pil_image
+        
+    def _generate_scribble_control(self, pil_image: Image.Image, params: Dict[str, Any]) -> Image.Image:
+        """Generate a scribble control image"""
+        # Placeholder for scribble implementation
+        # You could convert edges to scribble-like drawings
+        logger.warning("Scribble controlnet not fully implemented")
+        return pil_image
+        
+    def _generate_pose_control(self, pil_image: Image.Image, params: Dict[str, Any]) -> Image.Image:
+        """Generate a pose control image"""
+        # Placeholder for pose implementation
+        # In a real implementation, you would use a pose estimation model
+        logger.warning("Pose controlnet not fully implemented")
+        return pil_image
+        
+    def _generate_normal_control(self, pil_image: Image.Image, params: Dict[str, Any]) -> Image.Image:
+        """Generate a normal map control image"""
+        # Placeholder for normal map implementation
+        logger.warning("Normal map controlnet not fully implemented")
+        return pil_image
+        
+    def _generate_segmentation_control(self, pil_image: Image.Image, params: Dict[str, Any]) -> Image.Image:
+        """Generate a segmentation control image"""
+        # Placeholder for segmentation implementation
+        logger.warning("Segmentation controlnet not fully implemented")
+        return pil_image
     
     def process_image(self, image_path: str, style: str) -> Tuple[str, bool]:
         """Process a single image with the specified augmentation style"""
@@ -193,26 +305,36 @@ class SatelliteAugmenter:
             target_size = tuple(self.config["target_size"])
             original_image = original_image.resize(target_size)
             
-            # Generate control images
-            canny_control = self.generate_control_image(original_image)
-            depth_control = self.generate_depth_map(original_image)
+            # Generate control images based on configured controlnet types
+            control_images = []
+            for controlnet_type in self.controlnet_types:
+                control_image = self.generate_control_image(original_image, controlnet_type)
+                control_images.append(control_image)
+                
+                # Save control images if configured
+                if self.config["save_control_images"]:
+                    control_dir = os.path.join(self.config["output_dir"], "control_images")
+                    control_image.save(os.path.join(control_dir, f"{controlnet_type}_{filename}"))
             
-            # Save control images if configured
-            if self.config["save_control_images"]:
-                control_dir = os.path.join(self.config["output_dir"], "control_images")
-                canny_control.save(os.path.join(control_dir, f"canny_{filename}"))
-                depth_control.save(os.path.join(control_dir, f"depth_{filename}"))
+            # Get conditioning scale - ensure it matches the number of controlnets
+            conditioning_scale = style_config.get("controlnet_conditioning_scale", [0.6] * len(self.controlnet_types))
+            if len(conditioning_scale) != len(self.controlnet_types):
+                logger.warning(f"Conditioning scale length {len(conditioning_scale)} doesn't match controlnet count {len(self.controlnet_types)}. Adjusting...")
+                if len(conditioning_scale) > len(self.controlnet_types):
+                    conditioning_scale = conditioning_scale[:len(self.controlnet_types)]
+                else:
+                    conditioning_scale.extend([0.6] * (len(self.controlnet_types) - len(conditioning_scale)))
             
             # Generate augmented image
             augmented = self.pipe(
                 prompt=style_config["prompt"],
                 negative_prompt=style_config["negative_prompt"],
                 image=original_image,
-                control_image=[canny_control, depth_control],
+                control_image=control_images,
                 strength=self.config["strength"],
                 guidance_scale=self.config["guidance_scale"],
                 num_inference_steps=self.config["num_inference_steps"],
-                controlnet_conditioning_scale=style_config["controlnet_conditioning_scale"]
+                controlnet_conditioning_scale=conditioning_scale
             ).images[0]
             
             # Save augmented image
