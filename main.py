@@ -17,6 +17,8 @@ import aiofiles
 from PIL import Image
 import json
 import zipfile
+import pandas as pd
+import uuid
 
 DATA_DIR = "data"
 GEOJSON_DIR = os.path.join(DATA_DIR, "geojson_files")
@@ -480,31 +482,61 @@ async def get_image_data(image_id: str, geojson_filename: str):
             if not os.path.exists(geojson_path):
                 logger.warning(f"GeoJSON file not found: {geojson_filename}")
                 raise HTTPException(status_code=404, detail="GeoJSON file not found.")
-            preprocessor.geojson_path = geojson_path
-
-            # Load dataset if not already loaded or if geojson_path has changed
-            if preprocessor.gdf is None or preprocessor.geojson_path != geojson_path:
-                preprocessor.load_dataset()
-                logger.info("Dataset loaded with selected GeoJSON file.")
-
+            
             # Validate image existence
             image_path = os.path.join(preprocessor.image_dir, image_id)
             if not os.path.exists(image_path):
                 logger.warning(f"Image not found: {image_id}")
                 raise HTTPException(status_code=404, detail="Image not found.")
-
+                
             # Construct image URL
             image_url = f"http://localhost:8000/static/images/{image_id}"
-
-            # Retrieve bounding boxes
-            bboxes_df = preprocessor.gdf[preprocessor.gdf["image_id"] == image_id]
-            if bboxes_df.empty:
-                logger.warning(f"No bounding boxes found for image: {image_id}")
+            
+            # Load and parse the GeoJSON file directly instead of using preprocessor
+            try:
+                with open(geojson_path, 'r') as f:
+                    geojson_data = json.load(f)
+                
+                # Extract bounding boxes for the specified image
                 bboxes = []
-            else:
-                bboxes = bboxes_df[["xmin", "ymin", "xmax", "ymax", "class_name"]].to_dict(orient="records")
+                for feature in geojson_data.get("features", []):
+                    props = feature.get("properties", {})
+                    if props.get("image_id") == image_id:
+                        # Extract bounding box coordinates from bounds_imcoords
+                        if "bounds_imcoords" in props:
+                            bounds = props["bounds_imcoords"].split(",")
+                            if len(bounds) == 4:
+                                xmin = int(bounds[0])
+                                ymin = int(bounds[1])
+                                xmax = int(bounds[2])
+                                ymax = int(bounds[3])
+                                
+                                # Add class name if available, otherwise use type_id
+                                class_name = props.get("class_name", str(props.get("type_id", "unknown")))
+                                
+                                # Add confidence if available
+                                confidence = props.get("confidence", None)
+                                
+                                # Create a bounding box with a unique ID
+                                bbox = {
+                                    "xmin": xmin,
+                                    "ymin": ymin, 
+                                    "xmax": xmax,
+                                    "ymax": ymax,
+                                    "class_name": class_name,
+                                    "id": str(uuid.uuid4())
+                                }
+                                
+                                if confidence is not None:
+                                    bbox["confidence"] = confidence
+                                    
+                                bboxes.append(bbox)
+                            
+            except Exception as e:
+                logger.error(f"Error parsing GeoJSON file: {e}")
+                raise HTTPException(status_code=500, detail=f"Error parsing GeoJSON file: {str(e)}")
 
-        logger.info(f"Retrieved data for image: {image_id}")
+        logger.info(f"Retrieved data for image: {image_id} with {len(bboxes)} bounding boxes")
         return {"image_url": image_url, "bboxes": bboxes}
     except HTTPException as he:
         raise he
