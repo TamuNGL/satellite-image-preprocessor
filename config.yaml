@@ -9,9 +9,9 @@ guidance_scale: 10.0
 num_inference_steps: 100
 
 # File paths
-images_dir: "images"
+images_dir: "data/preprocessed_images"
 geojson_path: "data/geojson_files/xView_train_sample_cropped.geojson"
-output_dir: "augmented_images"
+output_dir: "data/augmented_images"
 save_control_images: false
 
 # Processing options

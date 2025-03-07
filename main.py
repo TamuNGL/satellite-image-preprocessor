@@ -8,7 +8,7 @@ from preprocessor import SatelliteImagePreprocessor, category_mapping
 from image_transformations import RandomAffineFunctional, RandomResizedCropFunctional
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Union
 import uvicorn
 import logging
 from torchvision import transforms
@@ -19,6 +19,9 @@ import json
 import zipfile
 import pandas as pd
 import uuid
+import yaml
+import subprocess
+from pathlib import Path
 
 DATA_DIR = "data"
 GEOJSON_DIR = os.path.join(DATA_DIR, "geojson_files")
@@ -26,6 +29,7 @@ IMAGE_DIR = os.path.join(DATA_DIR, "images")
 CROPPED_IMAGE_DIR = os.path.join(DATA_DIR, "preprocessed_images")
 TRANSFORMED_IMAGE_DIR = os.path.join(DATA_DIR, "preprocessed_images")
 STATIC_SAVE_DIR = os.path.join(DATA_DIR, "static/save")
+AUGMENTED_IMAGES_DIR = os.path.join(DATA_DIR, "augmented_images")
 
 # Configure logging
 logging.basicConfig(
@@ -55,6 +59,7 @@ directories = [
     CROPPED_IMAGE_DIR,
     TRANSFORMED_IMAGE_DIR,
     STATIC_SAVE_DIR,
+    AUGMENTED_IMAGES_DIR,
 ]
 for directory in directories:
     os.makedirs(directory, exist_ok=True)
@@ -67,10 +72,24 @@ app.mount("/static/preprocessed-images/thumbnails", StaticFiles(directory=os.pat
 app.mount("/static/save", StaticFiles(directory="data/preprocessed_images"), name="save")
 app.mount("/static/geojson", StaticFiles(directory=GEOJSON_DIR), name="geojson")
 app.mount("/static/preprocessed-images", StaticFiles(directory=TRANSFORMED_IMAGE_DIR), name="preprocessed-images")
+app.mount("/static/augmented-images", StaticFiles(directory=AUGMENTED_IMAGES_DIR), name="augmented-images")
 
 # Lock for thread-safe preprocessor updates
 # preprocessor_lock = threading.Lock()
 preprocessor_lock = asyncio.Lock()
+
+# In-memory status tracking for preprocessing
+processing_status = {
+    "status": "Idle",
+    "progress": "0%"
+}
+
+# In-memory status tracking for diffusion
+diffusion_status = {
+    "status": "Idle",
+    "progress": 0,
+    "message": ""
+}
 
 # Pydantic models for request bodies
 class TransformationConfig(BaseModel):
@@ -97,6 +116,38 @@ class Configuration(BaseModel):
     gaussian_blur: TransformationConfig = Field(default_factory=TransformationConfig)
     geojson_filename: Optional[str] = Field(None, description="Name of the GeoJSON file to use")
 
+# Diffusion models
+class ControlNetParameter(BaseModel):
+    low_threshold: Optional[int] = None
+    high_threshold: Optional[int] = None
+    blur_size: Optional[List[int]] = None
+    lower_percentile: Optional[int] = None
+    upper_percentile: Optional[int] = None
+
+class ControlNet(BaseModel):
+    type: str
+    model_path: str
+    parameters: Optional[Dict[str, Any]] = None
+    enabled: bool = True
+
+class AugmentationStyle(BaseModel):
+    prompt: str
+    negative_prompt: Optional[str] = None
+    controlnet_conditioning_scale: List[float] = [0.6, 0.8]
+    enabled: bool = True
+
+class DiffusionConfig(BaseModel):
+    seed: int = 42
+    base_model_id: str = "stable-diffusion-v1-5/stable-diffusion-v1-5"
+    target_size: List[int] = [512, 512]
+    strength: float = 0.5
+    guidance_scale: float = 10.0
+    num_inference_steps: int = 100
+    batch_size: int = 1
+    save_control_images: bool = False
+    geojson_filename: Optional[str] = None
+    controlnets: List[ControlNet] = []
+    augmentation_styles: Dict[str, AugmentationStyle] = {}
 
 # Initialize the preprocessor with default settings
 preprocessor = SatelliteImagePreprocessor(
@@ -933,6 +984,261 @@ async def download_preprocessed_image(image_name: str):
             raise HTTPException(status_code=404, detail="Preprocessed image not found.")
     except Exception as e:
         logger.error(f"Error downloading preprocessed image: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+# Diffusion API endpoints
+@app.post("/configure-diffusion/", summary="Configure the diffusion process")
+async def configure_diffusion(config: DiffusionConfig):
+    """
+    Configure the diffusion process with the provided settings.
+    """
+    try:
+        config_dict = config.dict()
+        
+        # Filter enabled controlnets and styles
+        config_dict["controlnets"] = [c for c in config_dict["controlnets"] if c["enabled"]]
+        enabled_styles = {}
+        for style_name, style in config_dict["augmentation_styles"].items():
+            if style.get("enabled", True):
+                style_copy = dict(style)
+                if "enabled" in style_copy:
+                    del style_copy["enabled"]  # Remove the enabled flag as it's not needed in the config file
+                enabled_styles[style_name] = style_copy
+        config_dict["augmentation_styles"] = enabled_styles
+        
+        # Set the correct geojson path
+        if config_dict["geojson_filename"]:
+            geojson_path = os.path.join(GEOJSON_DIR, config_dict["geojson_filename"])
+            config_dict["geojson_path"] = geojson_path
+            
+        # Set the correct output directory
+        config_dict["output_dir"] = AUGMENTED_IMAGES_DIR
+        config_dict["images_dir"] = TRANSFORMED_IMAGE_DIR
+        
+        # Save configuration to YAML file
+        config_path = os.path.join("config", "diffusion_config.yaml")
+        os.makedirs(os.path.dirname(config_path), exist_ok=True)
+        
+        with open(config_path, 'w') as f:
+            yaml.dump(config_dict, f, default_flow_style=False)
+        
+        logger.info(f"Diffusion configuration saved to {config_path}")
+        return {"status": "Configuration saved successfully"}
+    except Exception as e:
+        logger.error(f"Error configuring diffusion: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/run-diffusion/", summary="Run the diffusion process")
+async def run_diffusion(background_tasks: BackgroundTasks):
+    """
+    Run the diffusion process as a background task.
+    """
+    try:
+        if diffusion_status["status"] == "Running":
+            return {"status": "Diffusion already running"}
+        
+        # Update status
+        diffusion_status["status"] = "Running"
+        diffusion_status["progress"] = 0
+        diffusion_status["message"] = "Starting diffusion process"
+        
+        # Start the diffusion process in the background
+        background_tasks.add_task(run_diffusion_task)
+        
+        return {"status": "Diffusion process started"}
+    except Exception as e:
+        logger.error(f"Error starting diffusion: {e}")
+        diffusion_status["status"] = "Failed"
+        diffusion_status["message"] = str(e)
+        raise HTTPException(status_code=500, detail=str(e))
+
+async def run_diffusion_task():
+    """
+    Run the diffusion_stable.py script as a subprocess.
+    """
+    try:
+        config_path = os.path.join("config", "diffusion_config.yaml")
+        
+        # Check if the config file exists
+        if not os.path.exists(config_path):
+            raise FileNotFoundError(f"Configuration file not found: {config_path}")
+        
+        # Build the command to run the diffusion script
+        script_path = os.path.join(os.getcwd(), "diffusion_stable.py")
+        command = [
+            "python", 
+            script_path, 
+            "--config", config_path
+        ]
+        
+        logger.info(f"Running command: {' '.join(command)}")
+        diffusion_status["message"] = "Starting diffusion script"
+        
+        # Run the process and capture output
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE
+        )
+        
+        # Process output while the subprocess runs
+        while True:
+            # Read a line from stdout or stderr
+            line = await process.stdout.readline()
+            if not line:
+                err_line = await process.stderr.readline()
+                if not err_line:
+                    break
+                err_line = err_line.decode('utf-8').strip()
+                logger.error(f"Diffusion error: {err_line}")
+                diffusion_status["message"] = f"Error: {err_line}"
+                continue
+                
+            line = line.decode('utf-8').strip()
+            logger.info(f"Diffusion output: {line}")
+            
+            # Parse progress information if available
+            if "Processing" in line and "%" in line:
+                try:
+                    progress_str = line.split('%')[0].split()[-1]
+                    progress = int(float(progress_str))
+                    diffusion_status["progress"] = progress
+                except ValueError:
+                    pass
+            
+            # Add meaningful messages to status
+            if "Loading model" in line:
+                diffusion_status["message"] = "Loading AI models..."
+            elif "Processing" in line:
+                diffusion_status["message"] = line
+            elif "Saving" in line:
+                diffusion_status["message"] = "Saving generated images..."
+                
+        # Wait for the process to finish
+        await process.wait()
+        
+        if process.returncode == 0:
+            logger.info("Diffusion process completed successfully")
+            diffusion_status["status"] = "Completed"
+            diffusion_status["progress"] = 100
+            diffusion_status["message"] = "Diffusion completed successfully"
+        else:
+            logger.error("Diffusion process failed")
+            diffusion_status["status"] = "Failed"
+            diffusion_status["message"] = "Diffusion process failed"
+    except Exception as e:
+        logger.exception(f"Error in diffusion task: {e}")
+        diffusion_status["status"] = "Failed"
+        diffusion_status["message"] = str(e)
+
+@app.get("/diffusion-status/", summary="Get the status of the diffusion process")
+async def get_diffusion_status():
+    """
+    Get the current status of the diffusion process.
+    """
+    return diffusion_status
+
+@app.get("/augmented-images/", summary="Get list of augmented images")
+async def get_augmented_images(
+    page: int = 1,
+    page_size: int = 20,
+    style: Optional[str] = None
+):
+    """
+    Return a paginated list of augmented images.
+    """
+    try:
+        # Create thumbnail directory if it doesn't exist
+        thumbnail_dir = os.path.join(AUGMENTED_IMAGES_DIR, "thumbnails")
+        os.makedirs(thumbnail_dir, exist_ok=True)
+        
+        # Get all image files
+        all_files = []
+        for style_dir in os.listdir(AUGMENTED_IMAGES_DIR):
+            style_path = os.path.join(AUGMENTED_IMAGES_DIR, style_dir)
+            if os.path.isdir(style_path) and style_dir != "thumbnails" and (not style or style_dir == style):
+                for filename in os.listdir(style_path):
+                    if filename.lower().endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff')):
+                        file_path = os.path.join(style_path, filename)
+                        if os.path.isfile(file_path):
+                            # Create thumbnail if needed
+                            thumbnail_path = os.path.join(thumbnail_dir, f"{style_dir}_{filename}")
+                            if not os.path.exists(thumbnail_path):
+                                try:
+                                    with Image.open(file_path) as img:
+                                        img.thumbnail((128, 128))
+                                        img.save(thumbnail_path)
+                                except Exception as e:
+                                    logger.error(f"Error creating thumbnail for {filename}: {e}")
+                            
+                            all_files.append({
+                                "style": style_dir,
+                                "filename": filename,
+                                "image_url": f"/static/augmented-images/{style_dir}/{filename}",
+                                "thumbnail_url": f"/static/augmented-images/thumbnails/{style_dir}_{filename}",
+                                "file_size": os.path.getsize(file_path),
+                                "file_modified_time": int(os.path.getmtime(file_path))
+                            })
+        
+        # Sort by modified time
+        all_files.sort(key=lambda x: x["file_modified_time"], reverse=True)
+        
+        # Calculate pagination
+        total = len(all_files)
+        start = (page - 1) * page_size
+        end = start + page_size
+        
+        return {
+            "images": all_files[start:end],
+            "total": total,
+            "page": page,
+            "page_size": page_size
+        }
+    except Exception as e:
+        logger.error(f"Error getting augmented images: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.delete("/delete-augmented-image/{style}/{filename}", summary="Delete an augmented image")
+async def delete_augmented_image(style: str, filename: str):
+    """
+    Delete an augmented image.
+    """
+    try:
+        file_path = os.path.join(AUGMENTED_IMAGES_DIR, style, filename)
+        thumbnail_path = os.path.join(AUGMENTED_IMAGES_DIR, "thumbnails", f"{style}_{filename}")
+        
+        if os.path.exists(file_path):
+            os.remove(file_path)
+            logger.info(f"Deleted augmented image: {file_path}")
+        
+        if os.path.exists(thumbnail_path):
+            os.remove(thumbnail_path)
+            logger.info(f"Deleted thumbnail: {thumbnail_path}")
+        
+        return {"status": "Image deleted successfully"}
+    except Exception as e:
+        logger.error(f"Error deleting augmented image: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/download-augmented-images/", summary="Download all augmented images")
+async def download_augmented_images():
+    """
+    Download all augmented images as a zip file.
+    """
+    try:
+        zip_path = os.path.join(DATA_DIR, "all_augmented_images.zip")
+        with zipfile.ZipFile(zip_path, 'w') as zipf:
+            for style_dir in os.listdir(AUGMENTED_IMAGES_DIR):
+                style_path = os.path.join(AUGMENTED_IMAGES_DIR, style_dir)
+                if os.path.isdir(style_path) and style_dir != "thumbnails":
+                    for filename in os.listdir(style_path):
+                        file_path = os.path.join(style_path, filename)
+                        if os.path.isfile(file_path):
+                            zipf.write(file_path, arcname=os.path.join(style_dir, filename))
+        
+        return FileResponse(zip_path, filename="all_augmented_images.zip")
+    except Exception as e:
+        logger.error(f"Error downloading augmented images: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 # Root endpoint
