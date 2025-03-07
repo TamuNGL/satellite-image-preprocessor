@@ -483,14 +483,20 @@ async def get_image_data(image_id: str, geojson_filename: str):
                 logger.warning(f"GeoJSON file not found: {geojson_filename}")
                 raise HTTPException(status_code=404, detail="GeoJSON file not found.")
             
-            # Validate image existence
+            # Check for image in original images directory
             image_path = os.path.join(preprocessor.image_dir, image_id)
-            if not os.path.exists(image_path):
-                logger.warning(f"Image not found: {image_id}")
+            preprocessed_image_path = os.path.join(TRANSFORMED_IMAGE_DIR, image_id)
+            
+            # Determine if image exists and where
+            if os.path.exists(image_path):
+                # Original image exists
+                image_url = f"http://localhost:8000/static/images/{image_id}"
+            elif os.path.exists(preprocessed_image_path):
+                # Preprocessed image exists
+                image_url = f"http://localhost:8000/static/preprocessed-images/{image_id}"
+            else:
+                logger.warning(f"Image not found in either directory: {image_id}")
                 raise HTTPException(status_code=404, detail="Image not found.")
-                
-            # Construct image URL
-            image_url = f"http://localhost:8000/static/images/{image_id}"
             
             # Load and parse the GeoJSON file directly instead of using preprocessor
             try:
@@ -506,31 +512,35 @@ async def get_image_data(image_id: str, geojson_filename: str):
                         if "bounds_imcoords" in props:
                             bounds = props["bounds_imcoords"].split(",")
                             if len(bounds) == 4:
-                                xmin = int(bounds[0])
-                                ymin = int(bounds[1])
-                                xmax = int(bounds[2])
-                                ymax = int(bounds[3])
-                                
-                                # Add class name if available, otherwise use type_id
-                                class_name = props.get("class_name", str(props.get("type_id", "unknown")))
-                                
-                                # Add confidence if available
-                                confidence = props.get("confidence", None)
-                                
-                                # Create a bounding box with a unique ID
-                                bbox = {
-                                    "xmin": xmin,
-                                    "ymin": ymin, 
-                                    "xmax": xmax,
-                                    "ymax": ymax,
-                                    "class_name": class_name,
-                                    "id": str(uuid.uuid4())
-                                }
-                                
-                                if confidence is not None:
-                                    bbox["confidence"] = confidence
+                                try:
+                                    # Handle float values in bounds by converting to int
+                                    xmin = int(float(bounds[0]))
+                                    ymin = int(float(bounds[1]))
+                                    xmax = int(float(bounds[2]))
+                                    ymax = int(float(bounds[3]))
                                     
-                                bboxes.append(bbox)
+                                    # Add class name if available, otherwise use type_id
+                                    class_name = props.get("class_name", str(props.get("type_id", "unknown")))
+                                    
+                                    # Add confidence if available
+                                    confidence = props.get("confidence", None)
+                                    
+                                    # Create a bounding box with a unique ID
+                                    bbox = {
+                                        "xmin": xmin,
+                                        "ymin": ymin, 
+                                        "xmax": xmax,
+                                        "ymax": ymax,
+                                        "class_name": class_name,
+                                        "id": str(uuid.uuid4())
+                                    }
+                                    
+                                    if confidence is not None:
+                                        bbox["confidence"] = confidence
+                                        
+                                    bboxes.append(bbox)
+                                except ValueError as ve:
+                                    logger.warning(f"Invalid bounding box coordinates: {bounds}, error: {ve}")
                             
             except Exception as e:
                 logger.error(f"Error parsing GeoJSON file: {e}")
