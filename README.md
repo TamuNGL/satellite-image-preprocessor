@@ -92,7 +92,3 @@ Contributions are welcome. Please follow these steps:
 
 ## License
 This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
-
-## Acknowledgements
-- Special thanks to the developers of PyTorch, FastAPI, and diffusers.
-- Additional gratitude is extended to the open-source geospatial and image processing communities.
