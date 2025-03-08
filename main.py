@@ -146,6 +146,7 @@ class DiffusionConfig(BaseModel):
     batch_size: int = 1
     save_control_images: bool = False
     geojson_filename: Optional[str] = None
+    selected_images: List[str] = []  # Add selected images field with empty list default
     controlnets: List[ControlNet] = []
     augmentation_styles: Dict[str, AugmentationStyle] = {}
 
@@ -883,7 +884,7 @@ async def get_preprocessed_images(
             stat = os.stat(file_path)
             files.append({
                 "filename": filename,
-                "image_url": f"/static/preprocessed-images/{filename}",
+                "image_url": f"http://localhost:8000/static/preprocessed-images/{filename}", # Full URL instead of relative path
                 "file_size": stat.st_size,
                 "file_modified_time": int(stat.st_mtime)
             })

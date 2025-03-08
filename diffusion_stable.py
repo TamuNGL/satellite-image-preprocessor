@@ -33,6 +33,7 @@ DEFAULT_CONFIG = {
     "strength": 0.5,
     "guidance_scale": 7.5,
     "num_inference_steps": 100,
+    "selected_images": [],  # Add selected_images field to default config
     "controlnets": [
         {
             "type": "canny",
@@ -368,6 +369,12 @@ class SatelliteAugmenter:
         for ext in [".png", ".jpg", ".tif", ".jpeg"]:
             image_files.extend(list(Path(images_dir).glob(f"*{ext}")))
             image_files.extend(list(Path(images_dir).glob(f"*{ext.upper()}")))
+        
+        # Filter by selected images if specified
+        selected_images = self.config.get("selected_images", [])
+        if selected_images:
+            image_files = [img for img in image_files if os.path.basename(str(img)) in selected_images]
+            logger.info(f"Filtered to {len(image_files)} selected images")
         
         logger.info(f"Found {len(image_files)} images to process")
         
