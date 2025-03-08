@@ -1,0 +1,37 @@
+augmentation_styles:
+  snow:
+    controlnet_conditioning_scale:
+    - 0.6
+    - 0.8
+    negative_prompt: low quality, blurry, distorted, noisy
+    prompt: Satellite image covered in snow, photo-realistic
+base_model_id: stable-diffusion-v1-5/stable-diffusion-v1-5
+batch_size: 1
+controlnets:
+- enabled: true
+  model_path: lllyasviel/sd-controlnet-canny
+  parameters:
+    blur_size:
+    - 5
+    - 5
+    high_threshold: 200
+    low_threshold: 100
+  type: canny
+- enabled: true
+  model_path: lllyasviel/sd-controlnet-depth
+  parameters:
+    lower_percentile: 5
+    upper_percentile: 95
+  type: depth
+geojson_filename: xView_train_sample.geojson
+geojson_path: data/geojson_files/xView_train_sample.geojson
+guidance_scale: 10.0
+images_dir: data/preprocessed_images
+num_inference_steps: 100
+output_dir: data/augmented_images
+save_control_images: false
+seed: 42
+strength: 0.5
+target_size:
+- 512
+- 512
