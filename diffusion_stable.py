@@ -372,19 +372,17 @@ class SatelliteAugmenter:
                 if len(conditioning_scale) > len(control_images):
                     conditioning_scale = conditioning_scale[:len(control_images)]
                 else:
+                    # Extend with default values if too short
                     conditioning_scale.extend([0.6] * (len(control_images) - len(conditioning_scale)))
             
             # Generate augmented image
             debug_log(f"Running diffusion with prompt: '{style_config['prompt']}'")
             debug_log(f"Strength: {self.config['strength']}, Guidance scale: {self.config['guidance_scale']}, Steps: {self.config['num_inference_steps']}")
             
+            # Run diffusion
             diffusion_start = time.time()
-            # Create a dictionary of pipe_kwargs to pass to the callback
-            pipe_kwargs = {
-                'filename': filename,
-                'style': style
-            }
-
+            pipe_kwargs = {"filename": filename, "style": style}
+            
             try:
                 # Define the callback function
                 progress_callback = lambda step, timestep, latents: self._log_progress(step, timestep, latents, pipe_kwargs)
@@ -432,11 +430,18 @@ class SatelliteAugmenter:
             diffusion_time = time.time() - diffusion_start
             
             # Ensure num_inference_steps is valid before division
-            num_steps = self.config.get('num_inference_steps', 100)
-            if not isinstance(num_steps, (int, float)) or num_steps <= 0:
+            try:
+                num_steps = int(self.config.get('num_inference_steps', 100))
+                if not isinstance(num_steps, int) or num_steps <= 0:
+                    raise ValueError(f"Invalid num_inference_steps: {num_steps}")
+            except (ValueError, TypeError):
+                # Use default if invalid
                 num_steps = 100  # Use default if invalid
                 
             debug_log(f"Diffusion completed in {diffusion_time:.2f}s ({num_steps} steps, {diffusion_time/num_steps:.3f}s per step)")
+            
+            # Report 100% completion
+            debug_log(f"Diffusion complete - Image: {filename}, Style: {style}", progress=100.0)
             
             # Save augmented image
             debug_log(f"Saving augmented image to {output_path}")
@@ -477,12 +482,16 @@ class SatelliteAugmenter:
                 debug_log(f"Could not convert step value to integer: {type(step)}")
                 step_num = 0
                 
-            # Calculate percentage
-            percentage = int((step_num / total_steps) * 100)
+            # Calculate percentage - scale to full range (0-100)
+            # In img2img pipeline, the diffusion process only reports progress up to about 50% of the real work
+            # The second half is post-processing that doesn't report progress
+            # So we scale the percentage to cover the full range
+            raw_percentage = (step_num / total_steps) * 100
+            scaled_percentage = min(raw_percentage * 2, 100)  # Double the percentage but cap at 100%
             
             # Only log on certain steps to avoid too much output
             if step_num % max(1, total_steps // 10) == 0 or step_num == total_steps - 1:
-                debug_log(f"Diffusion in progress - Image: {filename}, Style: {style}", progress=percentage)
+                debug_log(f"Diffusion in progress - Image: {filename}, Style: {style}", progress=scaled_percentage)
         except Exception as e:
             # Log any errors but don't crash the callback
             debug_log(f"Error in progress logging: {e}", level="ERROR")

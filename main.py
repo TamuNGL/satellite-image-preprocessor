@@ -1158,6 +1158,8 @@ async def run_diffusion_task():
         
         # Process output while the subprocess runs
         progress_pattern = r'\[\s*(\d+)%\]'  # Pattern to match progress indicators like [50%]
+        last_progress = 0
+        
         while True:
             # Read a line from stdout or stderr
             line = await process.stdout.readline()
@@ -1190,9 +1192,21 @@ async def run_diffusion_task():
             if progress_match:
                 # If it's a progress message, format it cleanly
                 progress = int(progress_match.group(1))
+                last_progress = progress  # Remember the last progress value
+                
                 # Extract the text after the progress indicator
                 message_text = re.sub(progress_pattern, '', text).strip()
-                text = f"[{progress}%] {message_text}"
+                
+                # Only keep one copy of the progress message
+                if "Diffusion in progress" in message_text:
+                    text = f"[{progress}%] {message_text}"
+                else:
+                    # For other messages with progress, keep the format
+                    text = f"[{progress}%] {message_text}"
+            
+            # Skip duplicate progress-only messages (like raw "Diffusion in progress: 50%")
+            if text.startswith("Diffusion in progress:"):
+                continue
                 
             # Add to unique log set and history
             if text not in diffusion_log_messages:
@@ -1208,6 +1222,9 @@ async def run_diffusion_task():
                 status_update = {"logs": diffusion_log_history.copy()}
                 if progress is not None:
                     status_update["progress"] = progress
+                elif "Diffusion completed" in text:
+                    # Set to 100% when completion is reported
+                    status_update["progress"] = 100
                 
                 # Update status based on specific messages
                 if "Running diffusion with prompt:" in text:
@@ -1220,6 +1237,7 @@ async def run_diffusion_task():
                 elif "Augmentation pipeline completed" in text:
                     status_update["status"] = "Completed"
                     status_update["message"] = "Diffusion completed successfully"
+                    status_update["progress"] = 100
                 elif "Failed" in text or "Error" in text:
                     status_update["message"] = text
                 
