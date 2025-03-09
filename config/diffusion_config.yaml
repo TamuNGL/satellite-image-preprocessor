@@ -3,7 +3,7 @@ augmentation_styles:
     controlnet_conditioning_scale:
     - 0.5
     - 0.7
-    enabled: false
+    enabled: true
     negative_prompt: low quality, blurry, distorted, noisy, snow, green vegetation
     prompt: Satellite image in autumn, fall colors, photo-realistic
   flooded:
@@ -18,7 +18,7 @@ augmentation_styles:
     controlnet_conditioning_scale:
     - 0.6
     - 0.8
-    enabled: true
+    enabled: false
     negative_prompt: low quality, blurry, distorted, noisy
     prompt: Satellite image covered in snow, photo-realistic
 base_model_id: stable-diffusion-v1-5/stable-diffusion-v1-5

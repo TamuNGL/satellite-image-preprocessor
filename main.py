@@ -1,6 +1,6 @@
 # main.py
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, Query, Body
+from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, Query, Body, Form, Request
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 import os
@@ -24,6 +24,8 @@ import subprocess
 from pathlib import Path
 from datetime import datetime
 import re
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response
 
 DATA_DIR = "data"
 GEOJSON_DIR = os.path.join(DATA_DIR, "geojson_files")
@@ -46,6 +48,17 @@ app = FastAPI(
     version="1.0.0"
 )
 
+# Add a custom middleware class for CORS headers on static files
+class CORSMiddlewareForStaticFiles(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        response = await call_next(request)
+        # Check if the request is for a static file (you can adjust this logic as needed)
+        if "/static/" in request.url.path:
+            response.headers["Access-Control-Allow-Origin"] = "*"  # Or restrict to specific origins
+            response.headers["Access-Control-Allow-Methods"] = "GET, OPTIONS"
+            response.headers["Access-Control-Allow-Headers"] = "*"
+        return response
+
 # Configure CORS to allow requests from your frontend
 app.add_middleware(
     CORSMiddleware,
@@ -54,6 +67,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Add our custom middleware for static files
+app.add_middleware(CORSMiddlewareForStaticFiles)
 
 directories = [
     GEOJSON_DIR,
@@ -1303,12 +1319,16 @@ async def get_diffusion_status():
 async def get_augmented_images(
     page: int = 1,
     page_size: int = 20,
-    style: Optional[str] = None
+    style: Optional[str] = None,
+    request: Request = None  # Add request parameter to get base URL
 ):
     """
     Return a paginated list of augmented images.
     """
     try:
+        # Get base URL for links
+        base_url = str(request.base_url).rstrip('/')
+        
         # Create thumbnail directory if it doesn't exist
         thumbnail_dir = os.path.join(AUGMENTED_IMAGES_DIR, "thumbnails")
         os.makedirs(thumbnail_dir, exist_ok=True)
@@ -1335,8 +1355,8 @@ async def get_augmented_images(
                             all_files.append({
                                 "style": style_dir,
                                 "filename": filename,
-                                "image_url": f"http://localhost:8000/static/augmented-images/{style_dir}/{filename}",
-                                "thumbnail_url": f"http://localhost:8000/static/augmented-images/thumbnails/{style_dir}_{filename}",
+                                "image_url": f"{base_url}/api/augmented-images/{style_dir}/{filename}",
+                                "thumbnail_url": f"{base_url}/api/augmented-images/thumbnails/{style_dir}_{filename}",
                                 "file_size": os.path.getsize(file_path),
                                 "file_modified_time": int(os.path.getmtime(file_path))
                             })
@@ -1400,6 +1420,185 @@ async def download_augmented_images():
         return FileResponse(zip_path, filename="all_augmented_images.zip")
     except Exception as e:
         logger.error(f"Error downloading augmented images: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/download-selected-augmented-images/", summary="Download selected augmented images as a ZIP file")
+async def download_selected_augmented_images(image_ids: List[str] = Form(...)):
+    """
+    Download selected augmented images as a ZIP file.
+    The image_ids parameter should be a list of strings in the format "style/filename"
+    """
+    try:
+        logger.info(f"Request to download {len(image_ids)} selected augmented images")
+        zip_path = os.path.join(DATA_DIR, "selected_augmented_images.zip")
+        
+        with zipfile.ZipFile(zip_path, 'w') as zipf:
+            for image_id in image_ids:
+                try:
+                    style, filename = image_id.split('/', 1)
+                    file_path = os.path.join(AUGMENTED_IMAGES_DIR, style, filename)
+                    
+                    if os.path.isfile(file_path):
+                        zipf.write(file_path, arcname=os.path.join(style, filename))
+                        logger.info(f"Added {file_path} to ZIP")
+                    else:
+                        logger.warning(f"File not found: {file_path}")
+                except Exception as e:
+                    logger.error(f"Error processing image ID {image_id}: {e}")
+        
+        return FileResponse(zip_path, filename="selected_augmented_images.zip")
+    except Exception as e:
+        logger.error(f"Error creating ZIP for selected augmented images: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/download-augmented-images-by-style/{style}", summary="Download augmented images by style")
+async def download_augmented_images_by_style(style: str):
+    """
+    Download all augmented images for a specific style as a ZIP file.
+    """
+    try:
+        style_dir = os.path.join(AUGMENTED_IMAGES_DIR, style)
+        
+        # Check if style directory exists
+        if not os.path.isdir(style_dir):
+            raise HTTPException(status_code=404, detail=f"Style directory not found: {style}")
+            
+        # Count number of images
+        image_count = sum(1 for f in os.listdir(style_dir) 
+                         if os.path.isfile(os.path.join(style_dir, f)) and 
+                         f.lower().endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff')))
+                         
+        if image_count == 0:
+            raise HTTPException(status_code=404, detail=f"No images found for style: {style}")
+            
+        logger.info(f"Preparing ZIP download for {image_count} images in style: {style}")
+        
+        zip_path = os.path.join(DATA_DIR, f"{style}_augmented_images.zip")
+        with zipfile.ZipFile(zip_path, 'w') as zipf:
+            for filename in os.listdir(style_dir):
+                file_path = os.path.join(style_dir, filename)
+                if os.path.isfile(file_path) and filename.lower().endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff')):
+                    zipf.write(file_path, arcname=filename)
+                    
+        return FileResponse(zip_path, filename=f"{style}_augmented_images.zip")
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions
+    except Exception as e:
+        logger.error(f"Error creating ZIP for style {style}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/download-augmented-image/{style}/{filename}", summary="Download a specific augmented image")
+async def download_augmented_image(style: str, filename: str, include_metadata: bool = False):
+    """
+    Download a specific augmented image by style and filename.
+    Optionally include metadata about the image.
+    """
+    try:
+        file_path = os.path.join(AUGMENTED_IMAGES_DIR, style, filename)
+        
+        if not os.path.exists(file_path):
+            raise HTTPException(status_code=404, detail=f"Augmented image not found: {style}/{filename}")
+            
+        if not include_metadata:
+            return FileResponse(file_path, filename=filename)
+        
+        # If metadata is requested, create a ZIP with the image and its metadata
+        zip_path = os.path.join(DATA_DIR, f"{filename}_with_metadata.zip")
+        
+        with zipfile.ZipFile(zip_path, 'w') as zipf:
+            # Add the image
+            zipf.write(file_path, arcname=filename)
+            
+            # Create and add metadata file
+            metadata = {
+                "style": style,
+                "filename": filename,
+                "original_filename": filename,  # This could be enhanced to track the original source
+                "created_date": datetime.fromtimestamp(os.path.getctime(file_path)).isoformat(),
+                "file_size": os.path.getsize(file_path),
+                "diffusion_info": {
+                    # Add diffusion parameters from the config if available
+                    "model": "stable-diffusion-v1-5",  # Default value
+                }
+            }
+            
+            # Try to get style information from the configuration
+            try:
+                with open(os.path.join("config", "diffusion_config.yaml"), 'r') as f:
+                    config = yaml.safe_load(f)
+                    if config and "augmentation_styles" in config and style in config["augmentation_styles"]:
+                        style_info = config["augmentation_styles"][style]
+                        metadata["diffusion_info"]["prompt"] = style_info.get("prompt", "")
+                        metadata["diffusion_info"]["negative_prompt"] = style_info.get("negative_prompt", "")
+                        metadata["diffusion_info"]["controlnet_conditioning_scale"] = style_info.get("controlnet_conditioning_scale", [])
+                    if config:
+                        metadata["diffusion_info"]["base_model_id"] = config.get("base_model_id", "stable-diffusion-v1-5")
+                        metadata["diffusion_info"]["strength"] = config.get("strength", 0.5)
+                        metadata["diffusion_info"]["guidance_scale"] = config.get("guidance_scale", 10.0)
+                        metadata["diffusion_info"]["steps"] = config.get("num_inference_steps", 100)
+            except Exception as e:
+                logger.warning(f"Error loading diffusion config for metadata: {e}")
+            
+            # Write metadata to a JSON file in the ZIP
+            metadata_content = json.dumps(metadata, indent=2)
+            zipf.writestr(f"{filename}_metadata.json", metadata_content)
+            
+        return FileResponse(zip_path, filename=f"{filename}_with_metadata.zip")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error downloading augmented image: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/augmented-images/{style}/{filename}", summary="Get an augmented image file with proper CORS headers")
+async def get_augmented_image(style: str, filename: str):
+    """
+    Serve augmented image files with proper CORS headers.
+    This endpoint is specifically for direct downloads from the frontend.
+    """
+    try:
+        file_path = os.path.join(AUGMENTED_IMAGES_DIR, style, filename)
+        
+        if not os.path.exists(file_path):
+            raise HTTPException(status_code=404, detail=f"Augmented image not found: {style}/{filename}")
+            
+        return FileResponse(
+            file_path, 
+            filename=filename,
+            headers={
+                "Access-Control-Allow-Origin": "*",  # Or your specific frontend origin
+                "Content-Disposition": f"attachment; filename={filename}"
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error serving augmented image: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/augmented-images/thumbnails/{thumbnail_name}", summary="Get an augmented image thumbnail with proper CORS headers")
+async def get_augmented_image_thumbnail(thumbnail_name: str):
+    """
+    Serve augmented image thumbnails with proper CORS headers.
+    This endpoint is specifically for browser display from the frontend.
+    """
+    try:
+        thumbnail_path = os.path.join(AUGMENTED_IMAGES_DIR, "thumbnails", thumbnail_name)
+        
+        if not os.path.exists(thumbnail_path):
+            raise HTTPException(status_code=404, detail=f"Thumbnail not found: {thumbnail_name}")
+            
+        return FileResponse(
+            thumbnail_path,
+            headers={
+                "Access-Control-Allow-Origin": "*",  # Or your specific frontend origin
+                "Cache-Control": "public, max-age=3600"  # Cache thumbnails for an hour
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error serving thumbnail: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 # Root endpoint
