@@ -1,6 +1,6 @@
 # main.py
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, Query
+from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, Query, Body
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 import os
@@ -1058,19 +1058,29 @@ async def configure_diffusion(config: DiffusionConfig):
         logger.error(f"Error configuring diffusion: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+class ForceParameter(BaseModel):
+    force: bool = False
+
 @app.post("/run-diffusion/", summary="Run the diffusion process")
-async def run_diffusion(background_tasks: BackgroundTasks):
+async def run_diffusion(background_tasks: BackgroundTasks, params: ForceParameter = Body(default=None)):
     """
     Run the diffusion process as a background task.
+    
+    Parameters:
+    - force: If True, will regenerate images even if they already exist
     """
     try:
         if diffusion_status["status"] == "Running":
             return {"status": "Diffusion already running"}
         
+        # Get force parameter from request body
+        force = params.force if params else False
+        
         # Update status
         diffusion_status["status"] = "Running"
         diffusion_status["progress"] = 0
         diffusion_status["message"] = "Starting diffusion process"
+        diffusion_status["force"] = force
         
         # Start the diffusion process in the background
         background_tasks.add_task(run_diffusion_task)
@@ -1107,6 +1117,13 @@ async def run_diffusion_task():
             script_path, 
             "--config", config_path
         ]
+        
+        # Add force flag if requested
+        if diffusion_status.get("force", False):
+            command.append("--force")
+            logger.info(f"Adding --force flag to the command because force={diffusion_status.get('force')}")
+        else:
+            logger.info(f"Not adding --force flag to the command because force={diffusion_status.get('force')}")
         
         logger.info(f"Running command: {' '.join(command)}")
         

@@ -299,7 +299,7 @@ class SatelliteAugmenter:
         logger.warning("Segmentation controlnet not fully implemented")
         return pil_image
     
-    def process_image(self, image_path: str, style: str) -> Tuple[str, bool]:
+    def process_image(self, image_path: str, style: str, force: bool = False) -> Tuple[str, bool]:
         """Process a single image with the specified augmentation style"""
         filename = os.path.basename(image_path)
         
@@ -311,8 +311,8 @@ class SatelliteAugmenter:
         style_config = self.config["augmentation_styles"][style]
         output_path = os.path.join(self.config["output_dir"], style, f"{style}_{filename}")
         
-        # Skip if already processed
-        if os.path.exists(output_path):
+        # Skip if already processed and not forcing regeneration
+        if os.path.exists(output_path) and not force:
             logger.info(f"Image {filename} with style {style} already exists, skipping...")
             return output_path, False
         
@@ -531,36 +531,25 @@ class SatelliteAugmenter:
         except Exception as e:
             logger.error(f"Error updating GeoJSON: {e}")
     
-    def run(self, styles: Optional[List[str]] = None):
+    def run(self, styles: Optional[List[str]] = None, force: bool = False):
         """Run the augmentation pipeline"""
-        debug_log("Starting augmentation pipeline")
+        debug_log("Initializing augmentation pipeline")
+        debug_log(f"Config: {json.dumps(self.config, indent=2)}")
+        debug_log(f"Force overwrite is {'ENABLED' if force else 'DISABLED'}")
         
-        if styles is None:
-            # Only get enabled styles from the config
-            styles = [
-                style_name for style_name, style_config in self.config.get("augmentation_styles", {}).items()
-                if style_config.get("enabled", True)  # Default to True if 'enabled' is not present
-            ]
-            debug_log(f"Using enabled styles: {', '.join(styles)}")
-            
-            # If no styles are enabled, warn and exit early
-            if not styles:
-                logger.warning("No enabled styles found in configuration. Nothing to process.")
-                return {}
-                
-        # Log detailed information about the run configuration
-        debug_log(f"Configuration summary:")
-        debug_log(f"- Seed: {self.config.get('seed', 'Not specified')}")
-        debug_log(f"- Base model: {self.config.get('base_model_id', 'Not specified')}")
-        debug_log(f"- Target size: {self.config.get('target_size', 'Not specified')}")
-        debug_log(f"- Steps: {self.config.get('num_inference_steps', 'Not specified')}")
-        debug_log(f"- Styles to process: {len(styles)} ({', '.join(styles)})")
+        # Set up random seed
+        seed = self.config.get("seed", 42)
+        debug_log(f"Setting random seed to {seed}")
+        self.set_seed(seed)
         
-        # Check which styles were enabled and disabled
-        all_styles = self.config.get("augmentation_styles", {}).keys()
-        disabled_styles = [s for s in all_styles if s not in styles]
-        if disabled_styles:
-            debug_log(f"Disabled styles (skipping): {', '.join(disabled_styles)}")
+        # Prepare directories
+        os.makedirs(self.config["output_dir"], exist_ok=True)
+        
+        # Determine styles to process
+        if not styles:
+            styles = [s for s, config in self.config["augmentation_styles"].items() 
+                      if config.get("enabled", True)]
+        debug_log(f"Processing styles: {', '.join(styles)}")
         
         # Load GeoJSON data
         geojson_data = None
@@ -620,7 +609,7 @@ class SatelliteAugmenter:
                 start_time = time.time()
                 try:
                     logger.info(f"======= STARTING DIFFUSION FOR {image_id} WITH STYLE '{style}' =======")
-                    output_path, success = self.process_image(str(image_path), style)
+                    output_path, success = self.process_image(str(image_path), style, force=force)
                     elapsed_time = time.time() - start_time
                     
                     if success:
@@ -694,6 +683,11 @@ def parse_arguments():
                         help="Augmentation styles to apply (e.g., snow night cloudy)")
     parser.add_argument("--save-control-images", action="store_true", 
                         help="Save control images for debugging")
+    parser.add_argument("--target-size", type=str, help="Target image size (e.g., 512x512)")
+    parser.add_argument("--strength", type=float, help="Guidance strength")
+    parser.add_argument("--steps", type=int, help="Number of inference steps")
+    parser.add_argument("--seed", type=int, help="Random seed")
+    parser.add_argument("--force", action="store_true", help="Force regeneration of images")
     args = parser.parse_args()
     return args
 
@@ -705,19 +699,28 @@ def main():
     # Load configuration
     config = load_config(args.config)
     
-    # Override config with command line arguments
-    if args.images:
-        config["images_dir"] = args.images
-    if args.output:
-        config["output_dir"] = args.output
-    if args.geojson:
-        config["geojson_path"] = args.geojson
+    if args.target_size:
+        width, height = map(int, args.target_size.split('x'))
+        config["target_size"] = [width, height]
+        
+    if args.strength is not None:
+        config["strength"] = args.strength
+        
+    if args.steps is not None:
+        config["num_inference_steps"] = args.steps
+        
+    if args.seed is not None:
+        config["seed"] = args.seed
+        
     if args.save_control_images:
         config["save_control_images"] = True
-    
+        
+    if args.output:
+        config["output_dir"] = args.output
+        
     # Initialize and run augmenter
     augmenter = SatelliteAugmenter(config)
-    augmenter.run(styles=args.styles)
+    augmenter.run(styles=args.styles, force=args.force)
 
 
 if __name__ == "__main__":
