@@ -22,6 +22,7 @@ import uuid
 import yaml
 import subprocess
 from pathlib import Path
+from datetime import datetime
 
 DATA_DIR = "data"
 GEOJSON_DIR = os.path.join(DATA_DIR, "geojson_files")
@@ -88,14 +89,24 @@ processing_status = {
 diffusion_status = {
     "status": "Idle",
     "progress": 0,
-    "message": ""
+    "message": "",
+    "logs": []
 }
+
+# Set to track unique log messages to prevent duplication
+diffusion_log_messages = set()
+diffusion_log_history = []  # Limited history of most recent logs
+
+# Maximum number of logs to keep in memory
+MAX_LOG_HISTORY = 200
 
 # Pydantic models for request bodies
 class TransformationConfig(BaseModel):
     enabled: bool = Field(False, description="Whether the transformation is enabled")
     probability: float = Field(0.5, ge=0.0, le=1.0, description="Probability of applying the transformation")
     parameters: Optional[Dict[str, Any]] = Field(None, description="Additional parameters for the transformation")
+    
+    model_config = {"protected_namespaces": ()}
 
 
 class Configuration(BaseModel):
@@ -115,6 +126,8 @@ class Configuration(BaseModel):
     random_grayscale: TransformationConfig = Field(default_factory=TransformationConfig)
     gaussian_blur: TransformationConfig = Field(default_factory=TransformationConfig)
     geojson_filename: Optional[str] = Field(None, description="Name of the GeoJSON file to use")
+    
+    model_config = {"protected_namespaces": ()}
 
 # Diffusion models
 class ControlNetParameter(BaseModel):
@@ -123,18 +136,24 @@ class ControlNetParameter(BaseModel):
     blur_size: Optional[List[int]] = None
     lower_percentile: Optional[int] = None
     upper_percentile: Optional[int] = None
+    
+    model_config = {"protected_namespaces": ()}
 
 class ControlNet(BaseModel):
     type: str
     model_path: str
     parameters: Optional[Dict[str, Any]] = None
     enabled: bool = True
+    
+    model_config = {"protected_namespaces": ()}
 
 class AugmentationStyle(BaseModel):
     prompt: str
     negative_prompt: Optional[str] = None
     controlnet_conditioning_scale: List[float] = [0.6, 0.8]
     enabled: bool = True
+    
+    model_config = {"protected_namespaces": ()}
 
 class DiffusionConfig(BaseModel):
     seed: int = 42
@@ -149,6 +168,8 @@ class DiffusionConfig(BaseModel):
     selected_images: List[str] = []  # Add selected images field with empty list default
     controlnets: List[ControlNet] = []
     augmentation_styles: Dict[str, AugmentationStyle] = {}
+    
+    model_config = {"protected_namespaces": ()}
 
 # Initialize the preprocessor with default settings
 preprocessor = SatelliteImagePreprocessor(
@@ -284,6 +305,8 @@ processing_status = {
 
 class TransformationProbability(BaseModel):
     p: float = Field(..., ge=0.0, le=1.0, example=0.5)
+    
+    model_config = {"protected_namespaces": ()}
 
 # Helper function to build transformations based on configuration
 def build_transformations(config: Configuration) -> Optional[transforms.Compose]:
@@ -478,6 +501,8 @@ async def delete_geojson_file(filename: str):
 
 class UploadImagesResponse(BaseModel):
     uploaded_files: List[str]
+    
+    model_config = {"protected_namespaces": ()}
 
 @app.post("/upload-images/", response_model=UploadImagesResponse, summary="Upload satellite images")
 async def upload_images(files: List[UploadFile] = File(...)):
@@ -996,16 +1021,20 @@ async def configure_diffusion(config: DiffusionConfig):
     try:
         config_dict = config.dict()
         
-        # Filter enabled controlnets and styles
+        # Filter enabled controlnets only
         config_dict["controlnets"] = [c for c in config_dict["controlnets"] if c["enabled"]]
-        enabled_styles = {}
+        
+        # Keep all styles but make sure the 'enabled' flag is preserved
+        styles_with_flags = {}
         for style_name, style in config_dict["augmentation_styles"].items():
-            if style.get("enabled", True):
-                style_copy = dict(style)
-                if "enabled" in style_copy:
-                    del style_copy["enabled"]  # Remove the enabled flag as it's not needed in the config file
-                enabled_styles[style_name] = style_copy
-        config_dict["augmentation_styles"] = enabled_styles
+            # Ensure the enabled flag is preserved in the config
+            style_copy = dict(style)
+            # Set enabled to False by default if it's not present
+            if "enabled" not in style_copy:
+                style_copy["enabled"] = True
+            styles_with_flags[style_name] = style_copy
+            
+        config_dict["augmentation_styles"] = styles_with_flags
         
         # Set the correct geojson path
         if config_dict["geojson_filename"]:
@@ -1058,29 +1087,61 @@ async def run_diffusion_task():
     Run the diffusion_stable.py script as a subprocess.
     """
     try:
+        # Clear previous logs when starting a new run
+        global diffusion_log_messages, diffusion_log_history
+        diffusion_log_messages = set()
+        diffusion_log_history = []
+        
+        # Set up the config file first
         config_path = os.path.join("config", "diffusion_config.yaml")
         
         # Check if the config file exists
         if not os.path.exists(config_path):
             raise FileNotFoundError(f"Configuration file not found: {config_path}")
         
-        # Build the command to run the diffusion script
+        # Build the command to run the diffusion script and ensure output is not buffered
         script_path = os.path.join(os.getcwd(), "diffusion_stable.py")
         command = [
             "python", 
+            "-u",  # Force unbuffered output for immediate display
             script_path, 
             "--config", config_path
         ]
         
         logger.info(f"Running command: {' '.join(command)}")
-        diffusion_status["message"] = "Starting diffusion script"
         
-        # Run the process and capture output
+        # Initial log entry
+        initial_message = "Starting diffusion script"
+        
+        # Add to unique log set and history
+        current_time = datetime.now().isoformat()
+        diffusion_log_messages.add(initial_message)
+        diffusion_log_history.append({
+            "type": "info",
+            "message": initial_message,
+            "timestamp": current_time
+        })
+        
+        # Set initial status
+        diffusion_status.update({
+            "status": "Running",
+            "message": initial_message,
+            "logs": diffusion_log_history.copy()
+        })
+        
+        # Run the process and capture output with immediate flushing
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"  # Force Python to run in unbuffered mode
+        
         process = await asyncio.create_subprocess_exec(
             *command,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE
+            stderr=asyncio.subprocess.PIPE,
+            env=env,  # Pass environment with unbuffered setting
         )
+        
+        # Flag to track if we're past the initialization stage
+        initialization_complete = False
         
         # Process output while the subprocess runs
         while True:
@@ -1092,28 +1153,125 @@ async def run_diffusion_task():
                     break
                 err_line = err_line.decode('utf-8').strip()
                 logger.error(f"Diffusion error: {err_line}")
-                diffusion_status["message"] = f"Error: {err_line}"
+                
+                # Only add to logs if this error hasn't been seen before
+                if err_line not in diffusion_log_messages:
+                    diffusion_log_messages.add(err_line)
+                    
+                    # Create the log entry
+                    log_entry = {
+                        "type": "error",
+                        "message": err_line,
+                        "timestamp": datetime.now().isoformat()
+                    }
+                    
+                    # Add to log history with size limit
+                    diffusion_log_history.append(log_entry)
+                    if len(diffusion_log_history) > MAX_LOG_HISTORY:
+                        diffusion_log_history = diffusion_log_history[-MAX_LOG_HISTORY:]
+                        
+                    # Update status
+                    diffusion_status["message"] = f"Error: {err_line}"
+                    diffusion_status["logs"] = diffusion_log_history.copy()
+                
                 continue
                 
             line = line.decode('utf-8').strip()
             logger.info(f"Diffusion output: {line}")
             
-            # Parse progress information if available
-            if "Processing" in line and "%" in line:
+            # Only add to logs if this message hasn't been seen before
+            if line not in diffusion_log_messages:
+                diffusion_log_messages.add(line)
+                
+                # Create the log entry
+                log_entry = {
+                    "type": "info",
+                    "message": line,
+                    "timestamp": datetime.now().isoformat()
+                }
+                
+                # Add to log history with size limit
+                diffusion_log_history.append(log_entry)
+                if len(diffusion_log_history) > MAX_LOG_HISTORY:
+                    diffusion_log_history = diffusion_log_history[-MAX_LOG_HISTORY:]
+                    
+                # Update diffusion status logs immediately for real-time visibility
+                diffusion_status["logs"] = diffusion_log_history.copy()
+            
+            # Once we get a meaningful message from the process, consider initialization complete
+            if not initialization_complete and (
+                "Loading model" in line or 
+                "Processing" in line or
+                "Found" in line and "images" in line or
+                "Loaded" in line and "controlnets" in line or
+                "Configuration summary" in line or
+                "Using enabled styles" in line
+            ):
+                initialization_complete = True
+                logger.info("Initialization complete, proceeding with processing")
+            
+            # Parse progress information based on different patterns
+            if "Diffusion progress:" in line and "%" in line:
                 try:
-                    progress_str = line.split('%')[0].split()[-1]
+                    # Extract percentage directly from the progress line
+                    progress_str = line.split('%')[0].split(':')[1].strip()
+                    progress = int(float(progress_str))
+                    diffusion_status["progress"] = progress
+                    
+                    # Only update message if we're past initialization
+                    if initialization_complete:
+                        diffusion_status["message"] = line
+                except ValueError:
+                    pass
+            elif "Overall progress:" in line and "%" in line:
+                try:
+                    # Extract overall percentage from processing line
+                    progress_str = line.split('Overall progress:')[1].split('%')[0].strip()
                     progress = int(float(progress_str))
                     diffusion_status["progress"] = progress
                 except ValueError:
                     pass
+            elif "Processing style:" in line and "%" in line:
+                try:
+                    # Extract style progress percentage
+                    progress_str = line.split('(')[1].split('%')[0].strip()
+                    progress = int(float(progress_str))
+                    style_info = line.split('-')[0].strip()
+                    diffusion_status["progress"] = progress
+                    
+                    # Only update message if we're past initialization
+                    if initialization_complete:
+                        diffusion_status["message"] = f"Processing style: {style_info}"
+                except (ValueError, IndexError):
+                    pass
             
-            # Add meaningful messages to status
-            if "Loading model" in line:
-                diffusion_status["message"] = "Loading AI models..."
-            elif "Processing" in line:
-                diffusion_status["message"] = line
-            elif "Saving" in line:
-                diffusion_status["message"] = "Saving generated images..."
+            # Add detailed status messages based on log content - only if we're past initialization
+            if initialization_complete:
+                if "Starting to process" in line:
+                    image_name = line.split("Starting to process")[1].split("with style")[0].strip()
+                    style_name = line.split("with style")[1].replace("'", "").strip()
+                    diffusion_status["message"] = f"Processing image {image_name} with style {style_name}"
+                elif "Loading and preparing original image" in line:
+                    diffusion_status["message"] = "Loading and preparing image..."
+                elif "Generating control images" in line:
+                    diffusion_status["message"] = "Generating control images for ControlNet..."
+                elif "Generating" in line and "control image" in line:
+                    control_type = line.split("Generating")[1].split("control image")[0].strip()
+                    diffusion_status["message"] = f"Generating {control_type} control image..."
+                elif "Running diffusion with prompt" in line:
+                    prompt = line.split("Running diffusion with prompt:")[1].replace("'", "").strip()
+                    diffusion_status["message"] = f"Running diffusion with prompt: {prompt}"
+                elif "Diffusion progress:" in line:
+                    diffusion_status["message"] = line
+                elif "Diffusion completed in" in line:
+                    time_taken = line.split("Diffusion completed in")[1].split('s')[0].strip()
+                    diffusion_status["message"] = f"Diffusion completed in {time_taken}s"
+                elif "Saving augmented image" in line:
+                    diffusion_status["message"] = "Saving generated image..."
+                elif "Successfully saved augmented image" in line:
+                    image_name = line.split("for")[1].split("with style")[0].strip()
+                    style_name = line.split("with style")[1].strip()
+                    diffusion_status["message"] = f"Successfully generated {image_name} with style {style_name}"
                 
         # Wait for the process to finish
         await process.wait()
@@ -1131,13 +1289,37 @@ async def run_diffusion_task():
         logger.exception(f"Error in diffusion task: {e}")
         diffusion_status["status"] = "Failed"
         diffusion_status["message"] = str(e)
+        diffusion_status["logs"].append({
+            "type": "error",
+            "message": str(e),
+            "timestamp": datetime.now().isoformat()
+        })
 
 @app.get("/diffusion-status/", summary="Get the status of the diffusion process")
 async def get_diffusion_status():
     """
     Get the current status of the diffusion process.
     """
-    return diffusion_status
+    # Add current timestamp to help with debugging
+    current_time = datetime.now().isoformat()
+    
+    # Make a copy of the current status to avoid race conditions
+    status_copy = {
+        "status": diffusion_status["status"],
+        "progress": diffusion_status["progress"],
+        "message": diffusion_status["message"],
+        # Return only the most recent logs to limit payload size
+        "logs": diffusion_log_history[-100:] if diffusion_log_history else [],
+        "timestamp": current_time  # Add timestamp for debugging
+    }
+    
+    # Set response headers to prevent caching
+    response = JSONResponse(content=status_copy)
+    response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
+    
+    return response
 
 @app.get("/augmented-images/", summary="Get list of augmented images")
 async def get_augmented_images(

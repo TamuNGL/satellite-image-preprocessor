@@ -13,17 +13,38 @@ import logging
 from pathlib import Path
 import yaml
 from typing import List, Dict, Any, Tuple, Optional, Union, Callable
+import time
+import sys
 
-# Set up logging
+# Set up logging with immediate flushing for real-time visibility
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler("augmentation.log")
+        logging.StreamHandler(stream=sys.stdout),  # Output to stdout for immediate visibility
     ]
 )
-logger = logging.getLogger("satellite_augmentation")
+logger = logging.getLogger('satellite_augmentation')
+
+# Ensure we have at least one handler before trying to modify it
+if not logger.handlers:
+    # Add a handler if none exists
+    handler = logging.StreamHandler(stream=sys.stdout)
+    handler.setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
+    logger.addHandler(handler)
+else:
+    # Set formatter for existing handler
+    logger.handlers[0].setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
+
+# Force flush after each log
+for handler in logger.handlers:
+    if hasattr(handler, 'flush'):
+        handler.flush = lambda: sys.stdout.flush()
+
+def debug_log(message):
+    """Log a debug message with immediate flushing"""
+    logger.info(message)
+    sys.stdout.flush()  # Force output to be written immediately
 
 # Default configuration
 DEFAULT_CONFIG = {
@@ -281,76 +302,265 @@ class SatelliteAugmenter:
     def process_image(self, image_path: str, style: str) -> Tuple[str, bool]:
         """Process a single image with the specified augmentation style"""
         filename = os.path.basename(image_path)
+        
+        # Check if style exists in config before accessing
+        if style not in self.config.get("augmentation_styles", {}):
+            logger.error(f"Style '{style}' not found in configuration")
+            return None, False
+            
         style_config = self.config["augmentation_styles"][style]
         output_path = os.path.join(self.config["output_dir"], style, f"{style}_{filename}")
         
         # Skip if already processed
         if os.path.exists(output_path):
+            logger.info(f"Image {filename} with style {style} already exists, skipping...")
             return output_path, False
         
         try:
+            logger.info(f"Starting to process {filename} with style '{style}'")
+            
+            # Load and resize original image
+            logger.info(f"Loading and preparing original image: {filename}")
+            load_start = time.time()
             original_image = Image.open(image_path).convert("RGB")
             target_size = tuple(self.config["target_size"])
             original_image = original_image.resize(target_size)
+            logger.info(f"Image loaded and resized to {target_size} in {time.time() - load_start:.2f}s")
             
             # Generate control images based on configured controlnet types
+            logger.info(f"Generating control images for {len(self.controlnet_types)} ControlNets")
             control_images = []
-            for controlnet_type in self.controlnet_types:
+            for i, controlnet_type in enumerate(self.controlnet_types):
+                logger.info(f"Generating {controlnet_type} control image ({i+1}/{len(self.controlnet_types)})")
+                control_start = time.time()
                 control_image = self.generate_control_image(original_image, controlnet_type)
+                
+                # Skip this controlnet if control image generation failed
+                if control_image is None:
+                    logger.warning(f"Failed to generate control image for {controlnet_type}, skipping this controlnet")
+                    continue
+                    
                 control_images.append(control_image)
+                logger.info(f"Generated {controlnet_type} control image in {time.time() - control_start:.2f}s")
                 
                 # Save control images if configured
                 if self.config["save_control_images"]:
                     control_dir = os.path.join(self.config["output_dir"], "control_images")
                     control_image.save(os.path.join(control_dir, f"{controlnet_type}_{filename}"))
+                    logger.info(f"Saved {controlnet_type} control image")
+            
+            # Skip if no control images were generated
+            if not control_images:
+                logger.error(f"No control images could be generated for {filename}, skipping diffusion")
+                return None, False
             
             # Get conditioning scale - ensure it matches the number of controlnets
-            conditioning_scale = style_config.get("controlnet_conditioning_scale", [0.6] * len(self.controlnet_types))
-            if len(conditioning_scale) != len(self.controlnet_types):
-                logger.warning(f"Conditioning scale length {len(conditioning_scale)} doesn't match controlnet count {len(self.controlnet_types)}. Adjusting...")
-                if len(conditioning_scale) > len(self.controlnet_types):
-                    conditioning_scale = conditioning_scale[:len(self.controlnet_types)]
+            conditioning_scale = style_config.get("controlnet_conditioning_scale", [0.6] * len(control_images))
+            if len(conditioning_scale) != len(control_images):
+                logger.warning(f"Conditioning scale length {len(conditioning_scale)} doesn't match controlnet count {len(control_images)}. Adjusting...")
+                if len(conditioning_scale) > len(control_images):
+                    conditioning_scale = conditioning_scale[:len(control_images)]
                 else:
-                    conditioning_scale.extend([0.6] * (len(self.controlnet_types) - len(conditioning_scale)))
+                    conditioning_scale.extend([0.6] * (len(control_images) - len(conditioning_scale)))
             
             # Generate augmented image
-            augmented = self.pipe(
-                prompt=style_config["prompt"],
-                negative_prompt=style_config["negative_prompt"],
-                image=original_image,
-                control_image=control_images,
-                strength=self.config["strength"],
-                guidance_scale=self.config["guidance_scale"],
-                num_inference_steps=self.config["num_inference_steps"],
-                controlnet_conditioning_scale=conditioning_scale
-            ).images[0]
+            logger.info(f"Running diffusion with prompt: '{style_config['prompt']}'")
+            logger.info(f"Strength: {self.config['strength']}, Guidance scale: {self.config['guidance_scale']}, Steps: {self.config['num_inference_steps']}")
+            
+            diffusion_start = time.time()
+            # Create a dictionary of pipe_kwargs to pass to the callback
+            pipe_kwargs = {
+                'filename': filename,
+                'style': style
+            }
+
+            try:
+                # Define the callback function
+                progress_callback = lambda step, timestep, latents: self._log_progress(step, timestep, latents, pipe_kwargs)
+                
+                # Try to use the pipeline with the best callback method for this version
+                # Different versions of diffusers have different callback parameters
+                try:
+                    result = self.pipe(
+                        prompt=style_config["prompt"],
+                        negative_prompt=style_config.get("negative_prompt", ""),
+                        image=original_image,
+                        control_image=control_images,
+                        strength=self.config["strength"],
+                        guidance_scale=self.config["guidance_scale"],
+                        num_inference_steps=self.config["num_inference_steps"],
+                        controlnet_conditioning_scale=conditioning_scale,
+                        callback_steps=max(1, self.config["num_inference_steps"]//10),
+                        callback=progress_callback
+                    )
+                except TypeError as e:
+                    # If callback isn't supported, try callback_on_step_end (newer versions)
+                    logger.info(f"Trying alternative callback method: {e}")
+                    result = self.pipe(
+                        prompt=style_config["prompt"],
+                        negative_prompt=style_config.get("negative_prompt", ""),
+                        image=original_image,
+                        control_image=control_images,
+                        strength=self.config["strength"],
+                        guidance_scale=self.config["guidance_scale"],
+                        num_inference_steps=self.config["num_inference_steps"],
+                        controlnet_conditioning_scale=conditioning_scale,
+                        callback_on_step_end=lambda step, timestep, latents, *args, **kwargs: self._log_progress(step, timestep, latents, pipe_kwargs)
+                    )
+                
+                # Check if result has images attribute before accessing
+                if not hasattr(result, 'images') or len(result.images) == 0:
+                    logger.error(f"Diffusion for {filename} with style {style} did not return any images")
+                    return None, False
+                    
+                augmented = result.images[0]
+            except Exception as e:
+                logger.error(f"Error during diffusion for {filename} with style {style}: {e}")
+                return None, False
+            
+            diffusion_time = time.time() - diffusion_start
+            
+            # Ensure num_inference_steps is valid before division
+            num_steps = self.config.get('num_inference_steps', 100)
+            if not isinstance(num_steps, (int, float)) or num_steps <= 0:
+                num_steps = 100  # Use default if invalid
+                
+            logger.info(f"Diffusion completed in {diffusion_time:.2f}s ({num_steps} steps, {diffusion_time/num_steps:.3f}s per step)")
             
             # Save augmented image
+            logger.info(f"Saving augmented image to {output_path}")
             augmented.save(output_path)
+            logger.info(f"Successfully saved augmented image for {filename} with style {style}")
             return output_path, True
             
         except Exception as e:
             logger.error(f"Error processing {filename} with style {style}: {e}")
             return None, False
+            
+    def _log_progress(self, step: Any, timestep: Any, latents: Any, pipe_kwargs: Dict[str, Any] = None):
+        """Log the progress of the diffusion process"""
+        try:
+            # If any of the arguments is actually the pipeline object, just return
+            if any(str(arg).startswith("StableDiffusionControlNetImg2ImgPipeline") for arg in [step, timestep, latents] if arg is not None):
+                return
+            
+            # Extract filename and style from pipe_kwargs if available
+            pipe_kwargs = pipe_kwargs or {}
+            filename = pipe_kwargs.get('filename', 'unknown')
+            style = pipe_kwargs.get('style', 'unknown')
+            
+            # Get total steps from config or default to 100
+            total_steps = self.config.get("num_inference_steps", 100)
+            
+            # Ensure total_steps is not None and is a numeric type
+            if total_steps is None or total_steps <= 0 or not isinstance(total_steps, (int, float)):
+                logger.warning(f"Invalid total_steps value: {total_steps}, using default of 100")
+                total_steps = 100  # Use a safe default
+            
+            # Safely convert step to integer
+            try:
+                step_num = int(step)
+            except (ValueError, TypeError):
+                # If step is not convertible to int, it might be a pipeline object or another non-numeric value
+                # Just use 0 as a fallback
+                logger.warning(f"Could not convert step value to integer: {type(step)}")
+                step_num = 0
+                
+            # Only log on certain steps to avoid too much output
+            percentage = int((step_num / total_steps) * 100)
+            if step_num % max(1, total_steps // 10) == 0 or step_num == total_steps - 1:
+                logger.info(f"Diffusion progress: {percentage}% - Step {step_num}/{total_steps} for {filename} with style {style}")
+        except Exception as e:
+            # Log any errors but don't crash the callback
+            logger.error(f"Error in progress logging: {e}")
     
     def update_geojson(self, geojson_data: Dict[str, Any], augmented_images: Dict[str, List[str]]):
         """Update GeoJSON with augmentation information"""
-        for feature in geojson_data.get("features", []):
-            image_id = feature["properties"].get("image_id", "")
-            if image_id in augmented_images:
-                feature["properties"]["augmentations"] = augmented_images[image_id]
-        
-        # Save updated GeoJSON
-        for style in self.config["augmentation_styles"].keys():
-            updated_geojson_path = os.path.join(self.config["output_dir"], f"metadata_{style}.geojson")
-            with open(updated_geojson_path, "w") as f:
-                json.dump(geojson_data, f, indent=2)
-            logger.info(f"Saved updated GeoJSON for {style} to {updated_geojson_path}")
+        if not geojson_data or "features" not in geojson_data:
+            logger.warning("No valid GeoJSON data provided for update")
+            return
+            
+        try:
+            for style, image_paths in augmented_images.items():
+                # Get all filenames without full paths
+                image_filenames = [os.path.basename(path) for path in image_paths]
+                
+                # Remove style prefix from filenames if present
+                original_filenames = []
+                for filename in image_filenames:
+                    # If filename starts with style name plus underscore, remove it
+                    if filename.startswith(f"{style}_"):
+                        original_filenames.append(filename[len(style)+1:])
+                    else:
+                        original_filenames.append(filename)
+                
+                debug_log(f"Updating GeoJSON for style {style} with {len(original_filenames)} images")
+                
+                # Create a copy of the GeoJSON for this style
+                style_geojson = json.loads(json.dumps(geojson_data))
+                
+                # Filter features to only include those matching the augmented images
+                updated_features = []
+                for feature in style_geojson.get("features", []):
+                    properties = feature.get("properties", {})
+                    image_id = properties.get("image_id")
+                    
+                    # Skip features without image_id or not in our augmented set
+                    if not image_id or image_id not in original_filenames:
+                        continue
+                        
+                    # Update properties to indicate this is an augmented feature
+                    properties["augmented"] = True
+                    properties["augmentation_style"] = style
+                    updated_features.append(feature)
+                
+                if not updated_features:
+                    logger.warning(f"No features found for augmented images with style {style}")
+                    continue
+                    
+                style_geojson["features"] = updated_features
+                
+                # Save updated GeoJSON
+                output_dir = os.path.join(self.config["output_dir"], style)
+                updated_geojson_path = os.path.join(output_dir, f"{style}_annotations.geojson")
+                
+                with open(updated_geojson_path, "w") as f:
+                    json.dump(style_geojson, f)
+                    
+                logger.info(f"Saved updated GeoJSON for {style} to {updated_geojson_path}")
+        except Exception as e:
+            logger.error(f"Error updating GeoJSON: {e}")
     
     def run(self, styles: Optional[List[str]] = None):
         """Run the augmentation pipeline"""
+        debug_log("Starting augmentation pipeline")
+        
         if styles is None:
-            styles = list(self.config["augmentation_styles"].keys())
+            # Only get enabled styles from the config
+            styles = [
+                style_name for style_name, style_config in self.config.get("augmentation_styles", {}).items()
+                if style_config.get("enabled", True)  # Default to True if 'enabled' is not present
+            ]
+            debug_log(f"Using enabled styles: {', '.join(styles)}")
+            
+            # If no styles are enabled, warn and exit early
+            if not styles:
+                logger.warning("No enabled styles found in configuration. Nothing to process.")
+                return {}
+                
+        # Log detailed information about the run configuration
+        debug_log(f"Configuration summary:")
+        debug_log(f"- Seed: {self.config.get('seed', 'Not specified')}")
+        debug_log(f"- Base model: {self.config.get('base_model_id', 'Not specified')}")
+        debug_log(f"- Target size: {self.config.get('target_size', 'Not specified')}")
+        debug_log(f"- Steps: {self.config.get('num_inference_steps', 'Not specified')}")
+        debug_log(f"- Styles to process: {len(styles)} ({', '.join(styles)})")
+        
+        # Check which styles were enabled and disabled
+        all_styles = self.config.get("augmentation_styles", {}).keys()
+        disabled_styles = [s for s in all_styles if s not in styles]
+        if disabled_styles:
+            debug_log(f"Disabled styles (skipping): {', '.join(disabled_styles)}")
         
         # Load GeoJSON data
         geojson_data = None
@@ -359,7 +569,7 @@ class SatelliteAugmenter:
             try:
                 with open(geojson_path, "r") as f:
                     geojson_data = json.load(f)
-                logger.info(f"Loaded GeoJSON from {geojson_path}")
+                debug_log(f"Loaded GeoJSON from {geojson_path}")
             except Exception as e:
                 logger.error(f"Error loading GeoJSON: {e}")
         
@@ -373,35 +583,80 @@ class SatelliteAugmenter:
         # Filter by selected images if specified
         selected_images = self.config.get("selected_images", [])
         if selected_images:
+            debug_log(f"Filtering to {len(selected_images)} selected images: {', '.join(selected_images)}")
             image_files = [img for img in image_files if os.path.basename(str(img)) in selected_images]
-            logger.info(f"Filtered to {len(image_files)} selected images")
+            debug_log(f"Found {len(image_files)} matching selected images")
         
-        logger.info(f"Found {len(image_files)} images to process")
+        debug_log(f"Found {len(image_files)} images to process")
         
         # Process images with each style
         augmented_images = {}
-        for style in styles:
-            logger.info(f"Processing style: {style}")
+        total_styles = len(styles)
+        
+        for style_idx, style in enumerate(styles):
+            style_progress = (style_idx / total_styles) * 100
+            debug_log(f"Processing style: {style} - {style_idx+1}/{total_styles} ({style_progress:.1f}%)")
             style_dir = os.path.join(self.config["output_dir"], style)
             os.makedirs(style_dir, exist_ok=True)
             
-            for image_path in tqdm(image_files, desc=f"Applying {style} style"):
-                image_id = os.path.basename(image_path)
-                output_path, success = self.process_image(str(image_path), style)
+            debug_log(f"Starting generation for style '{style}' with prompt: {self.config['augmentation_styles'][style]['prompt']}")
+            if not image_files:
+                debug_log("No images to process. Skipping style.")
+                continue
                 
-                if success:
-                    if image_id not in augmented_images:
-                        augmented_images[image_id] = []
-                    augmented_images[image_id].append({
-                        "style": style,
-                        "path": output_path
-                    })
+            total_images = len(image_files)
+            for img_idx, image_path in enumerate(image_files):
+                # Calculate overall progress
+                overall_progress = style_progress + ((img_idx / total_images) * (100 / total_styles))
+                image_id = os.path.basename(image_path)
+                
+                debug_log(f"Processing image [{img_idx+1}/{total_images}] {image_id} - Overall progress: {overall_progress:.1f}%")
+                
+                # Log which ControlNets are active for this process
+                active_controlnets = [cn["type"] for cn in self.config["controlnets"] if cn["enabled"]]
+                debug_log(f"Active ControlNets: {', '.join(active_controlnets)}")
+                
+                # Process the image
+                start_time = time.time()
+                try:
+                    logger.info(f"======= STARTING DIFFUSION FOR {image_id} WITH STYLE '{style}' =======")
+                    output_path, success = self.process_image(str(image_path), style)
+                    elapsed_time = time.time() - start_time
+                    
+                    if success:
+                        logger.info(f"======= SUCCESSFULLY COMPLETED DIFFUSION FOR {image_id} WITH STYLE '{style}' ({elapsed_time:.2f}s) =======")
+                        debug_log(f"Generated {image_id} with {style} style after {elapsed_time:.2f}s")
+                        if style not in augmented_images:
+                            augmented_images[style] = []
+                        augmented_images[style].append(output_path)
+                    else:
+                        logger.error(f"======= FAILED DIFFUSION FOR {image_id} WITH STYLE '{style}' ({elapsed_time:.2f}s) =======")
+                        logger.error(f"Failed to generate {image_id} with {style} style after {elapsed_time:.2f}s")
+                except Exception as e:
+                    elapsed_time = time.time() - start_time
+                    logger.error(f"======= EXCEPTION IN DIFFUSION FOR {image_id} WITH STYLE '{style}' ({elapsed_time:.2f}s) =======")
+                    logger.error(f"Exception while processing {image_id} with {style} style: {e} (after {elapsed_time:.2f}s)")
         
         # Update GeoJSON if available
-        if geojson_data:
-            self.update_geojson(geojson_data, augmented_images)
+        if geojson_data and augmented_images:
+            debug_log(f"Updating GeoJSON with augmentation information")
+            try:
+                self.update_geojson(geojson_data, augmented_images)
+                debug_log(f"GeoJSON update successful")
+            except Exception as e:
+                logger.error(f"Error updating GeoJSON: {e}")
+                debug_log(f"GeoJSON update failed")
         
-        logger.info("Augmentation pipeline completed successfully")
+        # Generate summary of processing
+        total_augmented_images = sum(len(paths) for paths in augmented_images.values())
+        debug_log(f"Augmentation pipeline completed")
+        debug_log(f"Successfully generated {total_augmented_images} augmented images across {len(styles)} styles")
+        
+        success_by_style = {style: len(paths) for style, paths in augmented_images.items()}
+        for style, count in success_by_style.items():
+            debug_log(f"  - {style}: {count} images")
+            
+        # Return the map of augmented images
         return augmented_images
 
 
