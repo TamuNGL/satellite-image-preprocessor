@@ -15,35 +15,44 @@ import yaml
 from typing import List, Dict, Any, Tuple, Optional, Union, Callable
 import time
 import sys
+from datetime import datetime
 
 # Set up logging with immediate flushing for real-time visibility
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S',
     handlers=[
         logging.StreamHandler(stream=sys.stdout),  # Output to stdout for immediate visibility
     ]
 )
 logger = logging.getLogger('satellite_augmentation')
 
-# Ensure we have at least one handler before trying to modify it
-if not logger.handlers:
-    # Add a handler if none exists
-    handler = logging.StreamHandler(stream=sys.stdout)
-    handler.setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
-    logger.addHandler(handler)
-else:
-    # Set formatter for existing handler
-    logger.handlers[0].setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
-
-# Force flush after each log
+# Ensure logs are immediately visible
 for handler in logger.handlers:
     if hasattr(handler, 'flush'):
         handler.flush = lambda: sys.stdout.flush()
 
-def debug_log(message):
-    """Log a debug message with immediate flushing"""
-    logger.info(message)
+def debug_log(message, level="INFO", progress=None):
+    """
+    Enhanced logging function with optional progress indicator
+    
+    Args:
+        message: The message to log
+        level: Log level (INFO, WARNING, ERROR)
+        progress: Optional progress percentage (0-100)
+    """
+    if level == "WARNING":
+        logger.warning(message)
+    elif level == "ERROR":
+        logger.error(message)
+    else:
+        if progress is not None:
+            prefix = f"[{progress:3.0f}%] "
+            logger.info(f"{prefix}{message}")
+        else:
+            logger.info(message)
+    
     sys.stdout.flush()  # Force output to be written immediately
 
 # Default configuration
@@ -305,7 +314,7 @@ class SatelliteAugmenter:
         
         # Check if style exists in config before accessing
         if style not in self.config.get("augmentation_styles", {}):
-            logger.error(f"Style '{style}' not found in configuration")
+            debug_log(f"Style '{style}' not found in configuration", level="ERROR")
             return None, False
             
         style_config = self.config["augmentation_styles"][style]
@@ -313,59 +322,61 @@ class SatelliteAugmenter:
         
         # Skip if already processed and not forcing regeneration
         if os.path.exists(output_path) and not force:
-            logger.info(f"Image {filename} with style {style} already exists, skipping...")
+            debug_log(f"Image {filename} with style {style} already exists, skipping...")
             return output_path, False
         
         try:
-            logger.info(f"Starting to process {filename} with style '{style}'")
+            debug_log(f"======= STARTING DIFFUSION FOR {filename} WITH STYLE '{style}' =======")
+            debug_log(f"Starting to process {filename} with style '{style}'")
             
             # Load and resize original image
-            logger.info(f"Loading and preparing original image: {filename}")
+            debug_log(f"Loading and preparing original image: {filename}")
             load_start = time.time()
             original_image = Image.open(image_path).convert("RGB")
             target_size = tuple(self.config["target_size"])
             original_image = original_image.resize(target_size)
-            logger.info(f"Image loaded and resized to {target_size} in {time.time() - load_start:.2f}s")
+            debug_log(f"Image loaded and resized to {target_size} in {time.time() - load_start:.2f}s")
             
             # Generate control images based on configured controlnet types
-            logger.info(f"Generating control images for {len(self.controlnet_types)} ControlNets")
+            active_controlnets = [cn_type for cn_type in self.controlnet_types]
+            debug_log(f"Generating control images for {len(active_controlnets)} ControlNets")
             control_images = []
             for i, controlnet_type in enumerate(self.controlnet_types):
-                logger.info(f"Generating {controlnet_type} control image ({i+1}/{len(self.controlnet_types)})")
+                debug_log(f"Generating {controlnet_type} control image ({i+1}/{len(self.controlnet_types)})")
                 control_start = time.time()
                 control_image = self.generate_control_image(original_image, controlnet_type)
                 
                 # Skip this controlnet if control image generation failed
                 if control_image is None:
-                    logger.warning(f"Failed to generate control image for {controlnet_type}, skipping this controlnet")
+                    debug_log(f"Failed to generate control image for {controlnet_type}, skipping this controlnet", level="WARNING")
                     continue
                     
                 control_images.append(control_image)
-                logger.info(f"Generated {controlnet_type} control image in {time.time() - control_start:.2f}s")
+                debug_log(f"Generated {controlnet_type} control image in {time.time() - control_start:.2f}s")
                 
                 # Save control images if configured
                 if self.config["save_control_images"]:
                     control_dir = os.path.join(self.config["output_dir"], "control_images")
                     control_image.save(os.path.join(control_dir, f"{controlnet_type}_{filename}"))
-                    logger.info(f"Saved {controlnet_type} control image")
+                    debug_log(f"Saved {controlnet_type} control image")
             
             # Skip if no control images were generated
             if not control_images:
-                logger.error(f"No control images could be generated for {filename}, skipping diffusion")
+                debug_log(f"No control images could be generated for {filename}, skipping diffusion", level="WARNING")
                 return None, False
             
             # Get conditioning scale - ensure it matches the number of controlnets
             conditioning_scale = style_config.get("controlnet_conditioning_scale", [0.6] * len(control_images))
             if len(conditioning_scale) != len(control_images):
-                logger.warning(f"Conditioning scale length {len(conditioning_scale)} doesn't match controlnet count {len(control_images)}. Adjusting...")
+                debug_log(f"Conditioning scale length {len(conditioning_scale)} doesn't match controlnet count {len(control_images)}. Adjusting...", level="WARNING")
                 if len(conditioning_scale) > len(control_images):
                     conditioning_scale = conditioning_scale[:len(control_images)]
                 else:
                     conditioning_scale.extend([0.6] * (len(control_images) - len(conditioning_scale)))
             
             # Generate augmented image
-            logger.info(f"Running diffusion with prompt: '{style_config['prompt']}'")
-            logger.info(f"Strength: {self.config['strength']}, Guidance scale: {self.config['guidance_scale']}, Steps: {self.config['num_inference_steps']}")
+            debug_log(f"Running diffusion with prompt: '{style_config['prompt']}'")
+            debug_log(f"Strength: {self.config['strength']}, Guidance scale: {self.config['guidance_scale']}, Steps: {self.config['num_inference_steps']}")
             
             diffusion_start = time.time()
             # Create a dictionary of pipe_kwargs to pass to the callback
@@ -395,7 +406,7 @@ class SatelliteAugmenter:
                     )
                 except TypeError as e:
                     # If callback isn't supported, try callback_on_step_end (newer versions)
-                    logger.info(f"Trying alternative callback method: {e}")
+                    debug_log(f"Trying alternative callback method: {e}")
                     result = self.pipe(
                         prompt=style_config["prompt"],
                         negative_prompt=style_config.get("negative_prompt", ""),
@@ -410,12 +421,12 @@ class SatelliteAugmenter:
                 
                 # Check if result has images attribute before accessing
                 if not hasattr(result, 'images') or len(result.images) == 0:
-                    logger.error(f"Diffusion for {filename} with style {style} did not return any images")
+                    debug_log(f"Diffusion for {filename} with style {style} did not return any images", level="ERROR")
                     return None, False
                     
                 augmented = result.images[0]
             except Exception as e:
-                logger.error(f"Error during diffusion for {filename} with style {style}: {e}")
+                debug_log(f"Error during diffusion for {filename} with style {style}: {e}", level="ERROR")
                 return None, False
             
             diffusion_time = time.time() - diffusion_start
@@ -425,16 +436,16 @@ class SatelliteAugmenter:
             if not isinstance(num_steps, (int, float)) or num_steps <= 0:
                 num_steps = 100  # Use default if invalid
                 
-            logger.info(f"Diffusion completed in {diffusion_time:.2f}s ({num_steps} steps, {diffusion_time/num_steps:.3f}s per step)")
+            debug_log(f"Diffusion completed in {diffusion_time:.2f}s ({num_steps} steps, {diffusion_time/num_steps:.3f}s per step)")
             
             # Save augmented image
-            logger.info(f"Saving augmented image to {output_path}")
+            debug_log(f"Saving augmented image to {output_path}")
             augmented.save(output_path)
-            logger.info(f"Successfully saved augmented image for {filename} with style {style}")
+            debug_log(f"Successfully saved augmented image for {filename} with style {style}")
             return output_path, True
             
         except Exception as e:
-            logger.error(f"Error processing {filename} with style {style}: {e}")
+            debug_log(f"Error processing {filename} with style {style}: {e}", level="ERROR")
             return None, False
             
     def _log_progress(self, step: Any, timestep: Any, latents: Any, pipe_kwargs: Dict[str, Any] = None):
@@ -454,7 +465,7 @@ class SatelliteAugmenter:
             
             # Ensure total_steps is not None and is a numeric type
             if total_steps is None or total_steps <= 0 or not isinstance(total_steps, (int, float)):
-                logger.warning(f"Invalid total_steps value: {total_steps}, using default of 100")
+                debug_log(f"Invalid total_steps value: {total_steps}, using default of 100")
                 total_steps = 100  # Use a safe default
             
             # Safely convert step to integer
@@ -463,21 +474,23 @@ class SatelliteAugmenter:
             except (ValueError, TypeError):
                 # If step is not convertible to int, it might be a pipeline object or another non-numeric value
                 # Just use 0 as a fallback
-                logger.warning(f"Could not convert step value to integer: {type(step)}")
+                debug_log(f"Could not convert step value to integer: {type(step)}")
                 step_num = 0
                 
-            # Only log on certain steps to avoid too much output
+            # Calculate percentage
             percentage = int((step_num / total_steps) * 100)
+            
+            # Only log on certain steps to avoid too much output
             if step_num % max(1, total_steps // 10) == 0 or step_num == total_steps - 1:
-                logger.info(f"Diffusion progress: {percentage}% - Step {step_num}/{total_steps} for {filename} with style {style}")
+                debug_log(f"Diffusion in progress - Image: {filename}, Style: {style}", progress=percentage)
         except Exception as e:
             # Log any errors but don't crash the callback
-            logger.error(f"Error in progress logging: {e}")
+            debug_log(f"Error in progress logging: {e}", level="ERROR")
     
     def update_geojson(self, geojson_data: Dict[str, Any], augmented_images: Dict[str, List[str]]):
         """Update GeoJSON with augmentation information"""
         if not geojson_data or "features" not in geojson_data:
-            logger.warning("No valid GeoJSON data provided for update")
+            debug_log("No valid GeoJSON data provided for update", level="WARNING")
             return
             
         try:
@@ -515,7 +528,7 @@ class SatelliteAugmenter:
                     updated_features.append(feature)
                 
                 if not updated_features:
-                    logger.warning(f"No features found for augmented images with style {style}")
+                    debug_log(f"No features found for augmented images with style {style}", level="WARNING")
                     continue
                     
                 style_geojson["features"] = updated_features
@@ -527,14 +540,29 @@ class SatelliteAugmenter:
                 with open(updated_geojson_path, "w") as f:
                     json.dump(style_geojson, f)
                     
-                logger.info(f"Saved updated GeoJSON for {style} to {updated_geojson_path}")
+                debug_log(f"Saved updated GeoJSON for {style} to {updated_geojson_path}")
         except Exception as e:
-            logger.error(f"Error updating GeoJSON: {e}")
+            debug_log(f"Error updating GeoJSON: {e}", level="ERROR")
     
     def run(self, styles: Optional[List[str]] = None, force: bool = False):
         """Run the augmentation pipeline"""
         debug_log("Initializing augmentation pipeline")
-        debug_log(f"Config: {json.dumps(self.config, indent=2)}")
+        
+        # Log configuration in a more concise way
+        config_summary = {
+            "seed": self.config.get("seed", 42),
+            "base_model": self.config.get("base_model_id", ""),
+            "target_size": self.config.get("target_size", []),
+            "strength": self.config.get("strength", 0.5),
+            "guidance_scale": self.config.get("guidance_scale", 10.0),
+            "num_inference_steps": self.config.get("num_inference_steps", 100),
+            "images_dir": self.config.get("images_dir", ""),
+            "output_dir": self.config.get("output_dir", ""),
+            "active_controlnets": [cn["type"] for cn in self.config.get("controlnets", []) if cn.get("enabled", True)],
+            "active_styles": [s for s, cfg in self.config.get("augmentation_styles", {}).items() if cfg.get("enabled", True)],
+            "selected_images": self.config.get("selected_images", [])
+        }
+        debug_log(f"Configuration summary: {json.dumps(config_summary, indent=2)}")
         debug_log(f"Force overwrite is {'ENABLED' if force else 'DISABLED'}")
         
         # Set up random seed
@@ -553,14 +581,14 @@ class SatelliteAugmenter:
         
         # Load GeoJSON data
         geojson_data = None
-        geojson_path = self.config["geojson_path"]
-        if os.path.exists(geojson_path):
+        geojson_path = self.config.get("geojson_path")
+        if geojson_path and os.path.exists(geojson_path):
             try:
                 with open(geojson_path, "r") as f:
                     geojson_data = json.load(f)
                 debug_log(f"Loaded GeoJSON from {geojson_path}")
             except Exception as e:
-                logger.error(f"Error loading GeoJSON: {e}")
+                debug_log(f"Error loading GeoJSON: {e}", level="ERROR")
         
         # Find all image files
         images_dir = self.config["images_dir"]
@@ -576,75 +604,76 @@ class SatelliteAugmenter:
             image_files = [img for img in image_files if os.path.basename(str(img)) in selected_images]
             debug_log(f"Found {len(image_files)} matching selected images")
         
+        if not image_files:
+            debug_log("No images found to process", level="WARNING")
+            return
+            
         debug_log(f"Found {len(image_files)} images to process")
         
         # Process images with each style
         augmented_images = {}
         total_styles = len(styles)
+        total_images = len(image_files)
+        total_tasks = total_styles * total_images
+        completed_tasks = 0
         
         for style_idx, style in enumerate(styles):
-            style_progress = (style_idx / total_styles) * 100
-            debug_log(f"Processing style: {style} - {style_idx+1}/{total_styles} ({style_progress:.1f}%)")
+            # Calculate overall progress
+            style_progress = (style_idx / total_styles) * 100 if total_styles > 0 else 0
+            debug_log(f"Processing style: {style} - {style_idx+1}/{total_styles}", progress=style_progress)
+            
             style_dir = os.path.join(self.config["output_dir"], style)
             os.makedirs(style_dir, exist_ok=True)
             
-            debug_log(f"Starting generation for style '{style}' with prompt: {self.config['augmentation_styles'][style]['prompt']}")
+            style_config = self.config["augmentation_styles"].get(style, {})
+            prompt = style_config.get("prompt", "")
+            debug_log(f"Starting generation for style '{style}' with prompt: {prompt}")
+            
             if not image_files:
                 debug_log("No images to process. Skipping style.")
                 continue
                 
-            total_images = len(image_files)
             for img_idx, image_path in enumerate(image_files):
-                # Calculate overall progress
-                overall_progress = style_progress + ((img_idx / total_images) * (100 / total_styles))
-                image_id = os.path.basename(image_path)
+                # Calculate overall progress percentage
+                completed_tasks = (style_idx * total_images) + img_idx
+                overall_progress = (completed_tasks / total_tasks) * 100 if total_tasks > 0 else 0
+                image_id = os.path.basename(str(image_path))
                 
-                debug_log(f"Processing image [{img_idx+1}/{total_images}] {image_id} - Overall progress: {overall_progress:.1f}%")
-                
-                # Log which ControlNets are active for this process
-                active_controlnets = [cn["type"] for cn in self.config["controlnets"] if cn["enabled"]]
-                debug_log(f"Active ControlNets: {', '.join(active_controlnets)}")
+                debug_log(f"Processing image [{img_idx+1}/{total_images}] {image_id}", progress=overall_progress)
                 
                 # Process the image
                 start_time = time.time()
                 try:
-                    logger.info(f"======= STARTING DIFFUSION FOR {image_id} WITH STYLE '{style}' =======")
                     output_path, success = self.process_image(str(image_path), style, force=force)
                     elapsed_time = time.time() - start_time
                     
                     if success:
-                        logger.info(f"======= SUCCESSFULLY COMPLETED DIFFUSION FOR {image_id} WITH STYLE '{style}' ({elapsed_time:.2f}s) =======")
-                        debug_log(f"Generated {image_id} with {style} style after {elapsed_time:.2f}s")
+                        debug_log(f"======= SUCCESSFULLY COMPLETED DIFFUSION FOR {image_id} WITH STYLE '{style}' ({elapsed_time:.2f}s) =======")
+                        debug_log(f"Generated {image_id} with {style} style after {elapsed_time:.2f}s", progress=overall_progress+100/total_tasks)
                         if style not in augmented_images:
                             augmented_images[style] = []
                         augmented_images[style].append(output_path)
                     else:
-                        logger.error(f"======= FAILED DIFFUSION FOR {image_id} WITH STYLE '{style}' ({elapsed_time:.2f}s) =======")
-                        logger.error(f"Failed to generate {image_id} with {style} style after {elapsed_time:.2f}s")
+                        debug_log(f"======= FAILED DIFFUSION FOR {image_id} WITH STYLE '{style}' ({elapsed_time:.2f}s) =======", level="ERROR")
+                        debug_log(f"Failed to generate {image_id} with {style} style after {elapsed_time:.2f}s", level="ERROR")
                 except Exception as e:
                     elapsed_time = time.time() - start_time
-                    logger.error(f"======= EXCEPTION IN DIFFUSION FOR {image_id} WITH STYLE '{style}' ({elapsed_time:.2f}s) =======")
-                    logger.error(f"Exception while processing {image_id} with {style} style: {e} (after {elapsed_time:.2f}s)")
+                    debug_log(f"======= EXCEPTION IN DIFFUSION FOR {image_id} WITH STYLE '{style}' ({elapsed_time:.2f}s) =======", level="ERROR")
+                    debug_log(f"Exception while processing {image_id} with {style} style: {e} (after {elapsed_time:.2f}s)", level="ERROR")
         
         # Update GeoJSON if available
         if geojson_data and augmented_images:
-            debug_log(f"Updating GeoJSON with augmentation information")
-            try:
-                self.update_geojson(geojson_data, augmented_images)
-                debug_log(f"GeoJSON update successful")
-            except Exception as e:
-                logger.error(f"Error updating GeoJSON: {e}")
-                debug_log(f"GeoJSON update failed")
+            debug_log("Updating GeoJSON with augmentation information")
+            self.update_geojson(geojson_data, augmented_images)
+            debug_log("GeoJSON update successful")
         
-        # Generate summary of processing
-        total_augmented_images = sum(len(paths) for paths in augmented_images.values())
-        debug_log(f"Augmentation pipeline completed")
-        debug_log(f"Successfully generated {total_augmented_images} augmented images across {len(styles)} styles")
+        # Log summary
+        total_augmented = sum(len(imgs) for imgs in augmented_images.values())
+        debug_log("Augmentation pipeline completed")
+        debug_log(f"Successfully generated {total_augmented} augmented images across {len(augmented_images)} styles")
+        for style, images in augmented_images.items():
+            debug_log(f"- {style}: {len(images)} images")
         
-        success_by_style = {style: len(paths) for style, paths in augmented_images.items()}
-        for style, count in success_by_style.items():
-            debug_log(f"  - {style}: {count} images")
-            
         # Return the map of augmented images
         return augmented_images
 

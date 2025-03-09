@@ -23,6 +23,7 @@ import yaml
 import subprocess
 from pathlib import Path
 from datetime import datetime
+import re
 
 DATA_DIR = "data"
 GEOJSON_DIR = os.path.join(DATA_DIR, "geojson_files")
@@ -1121,17 +1122,15 @@ async def run_diffusion_task():
         # Add force flag if requested
         if diffusion_status.get("force", False):
             command.append("--force")
-            logger.info(f"Adding --force flag to the command because force={diffusion_status.get('force')}")
-        else:
-            logger.info(f"Not adding --force flag to the command because force={diffusion_status.get('force')}")
+            logger.info(f"Adding --force flag to the command")
         
-        logger.info(f"Running command: {' '.join(command)}")
+        logger.info(f"Running diffusion pipeline")
         
         # Initial log entry
-        initial_message = "Starting diffusion script"
+        initial_message = "Starting diffusion process"
         
         # Add to unique log set and history
-        current_time = datetime.now().isoformat()
+        current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         diffusion_log_messages.add(initial_message)
         diffusion_log_history.append({
             "type": "info",
@@ -1157,10 +1156,8 @@ async def run_diffusion_task():
             env=env,  # Pass environment with unbuffered setting
         )
         
-        # Flag to track if we're past the initialization stage
-        initialization_complete = False
-        
         # Process output while the subprocess runs
+        progress_pattern = r'\[\s*(\d+)%\]'  # Pattern to match progress indicators like [50%]
         while True:
             # Read a line from stdout or stderr
             line = await process.stdout.readline()
@@ -1168,140 +1165,86 @@ async def run_diffusion_task():
                 err_line = await process.stderr.readline()
                 if not err_line:
                     break
-                err_line = err_line.decode('utf-8').strip()
-                logger.error(f"Diffusion error: {err_line}")
+                line = err_line
+                msg_type = "error"
+            else:
+                msg_type = "info"
                 
-                # Only add to logs if this error hasn't been seen before
-                if err_line not in diffusion_log_messages:
-                    diffusion_log_messages.add(err_line)
-                    
-                    # Create the log entry
-                    log_entry = {
-                        "type": "error",
-                        "message": err_line,
-                        "timestamp": datetime.now().isoformat()
-                    }
-                    
-                    # Add to log history with size limit
-                    diffusion_log_history.append(log_entry)
-                    if len(diffusion_log_history) > MAX_LOG_HISTORY:
-                        diffusion_log_history = diffusion_log_history[-MAX_LOG_HISTORY:]
-                        
-                    # Update status
-                    diffusion_status["message"] = f"Error: {err_line}"
-                    diffusion_status["logs"] = diffusion_log_history.copy()
-                
+            # Convert line to string and clean it
+            text = line.decode('utf-8').strip()
+            
+            # Skip empty lines and progress bars from tqdm
+            if not text or '%|' in text or 'it/s]' in text:
                 continue
                 
-            line = line.decode('utf-8').strip()
-            logger.info(f"Diffusion output: {line}")
-            
-            # Only add to logs if this message hasn't been seen before
-            if line not in diffusion_log_messages:
-                diffusion_log_messages.add(line)
-                
-                # Create the log entry
-                log_entry = {
-                    "type": "info",
-                    "message": line,
-                    "timestamp": datetime.now().isoformat()
-                }
-                
-                # Add to log history with size limit
-                diffusion_log_history.append(log_entry)
-                if len(diffusion_log_history) > MAX_LOG_HISTORY:
-                    diffusion_log_history = diffusion_log_history[-MAX_LOG_HISTORY:]
+            # Skip redundant timestamps if present in log messages
+            if text.startswith("20"):  # Skip date/timestamp prefix like "2023-04-05"
+                parts = text.split(" - ", 2)
+                if len(parts) >= 3:
+                    # Extract just the message part (remove timestamp and logger name)
+                    text = parts[2]
                     
-                # Update diffusion status logs immediately for real-time visibility
-                diffusion_status["logs"] = diffusion_log_history.copy()
-            
-            # Once we get a meaningful message from the process, consider initialization complete
-            if not initialization_complete and (
-                "Loading model" in line or 
-                "Processing" in line or
-                "Found" in line and "images" in line or
-                "Loaded" in line and "controlnets" in line or
-                "Configuration summary" in line or
-                "Using enabled styles" in line
-            ):
-                initialization_complete = True
-                logger.info("Initialization complete, proceeding with processing")
-            
-            # Parse progress information based on different patterns
-            if "Diffusion progress:" in line and "%" in line:
-                try:
-                    # Extract percentage directly from the progress line
-                    progress_str = line.split('%')[0].split(':')[1].strip()
-                    progress = int(float(progress_str))
-                    diffusion_status["progress"] = progress
-                    
-                    # Only update message if we're past initialization
-                    if initialization_complete:
-                        diffusion_status["message"] = line
-                except ValueError:
-                    pass
-            elif "Overall progress:" in line and "%" in line:
-                try:
-                    # Extract overall percentage from processing line
-                    progress_str = line.split('Overall progress:')[1].split('%')[0].strip()
-                    progress = int(float(progress_str))
-                    diffusion_status["progress"] = progress
-                except ValueError:
-                    pass
-            elif "Processing style:" in line and "%" in line:
-                try:
-                    # Extract style progress percentage
-                    progress_str = line.split('(')[1].split('%')[0].strip()
-                    progress = int(float(progress_str))
-                    style_info = line.split('-')[0].strip()
-                    diffusion_status["progress"] = progress
-                    
-                    # Only update message if we're past initialization
-                    if initialization_complete:
-                        diffusion_status["message"] = f"Processing style: {style_info}"
-                except (ValueError, IndexError):
-                    pass
-            
-            # Add detailed status messages based on log content - only if we're past initialization
-            if initialization_complete:
-                if "Starting to process" in line:
-                    image_name = line.split("Starting to process")[1].split("with style")[0].strip()
-                    style_name = line.split("with style")[1].replace("'", "").strip()
-                    diffusion_status["message"] = f"Processing image {image_name} with style {style_name}"
-                elif "Loading and preparing original image" in line:
-                    diffusion_status["message"] = "Loading and preparing image..."
-                elif "Generating control images" in line:
-                    diffusion_status["message"] = "Generating control images for ControlNet..."
-                elif "Generating" in line and "control image" in line:
-                    control_type = line.split("Generating")[1].split("control image")[0].strip()
-                    diffusion_status["message"] = f"Generating {control_type} control image..."
-                elif "Running diffusion with prompt" in line:
-                    prompt = line.split("Running diffusion with prompt:")[1].replace("'", "").strip()
-                    diffusion_status["message"] = f"Running diffusion with prompt: {prompt}"
-                elif "Diffusion progress:" in line:
-                    diffusion_status["message"] = line
-                elif "Diffusion completed in" in line:
-                    time_taken = line.split("Diffusion completed in")[1].split('s')[0].strip()
-                    diffusion_status["message"] = f"Diffusion completed in {time_taken}s"
-                elif "Saving augmented image" in line:
-                    diffusion_status["message"] = "Saving generated image..."
-                elif "Successfully saved augmented image" in line:
-                    image_name = line.split("for")[1].split("with style")[0].strip()
-                    style_name = line.split("with style")[1].strip()
-                    diffusion_status["message"] = f"Successfully generated {image_name} with style {style_name}"
+            # Extract progress if present
+            progress_match = re.search(progress_pattern, text)
+            progress = None
+            if progress_match:
+                # If it's a progress message, format it cleanly
+                progress = int(progress_match.group(1))
+                # Extract the text after the progress indicator
+                message_text = re.sub(progress_pattern, '', text).strip()
+                text = f"[{progress}%] {message_text}"
                 
+            # Add to unique log set and history
+            if text not in diffusion_log_messages:
+                current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                diffusion_log_messages.add(text)
+                diffusion_log_history.append({
+                    "type": msg_type,
+                    "message": text,
+                    "timestamp": current_time
+                })
+                
+                # Update status with progress if available
+                status_update = {"logs": diffusion_log_history.copy()}
+                if progress is not None:
+                    status_update["progress"] = progress
+                
+                # Update status based on specific messages
+                if "Running diffusion with prompt:" in text:
+                    prompt = text.split("Running diffusion with prompt:")[1].strip().strip("'")
+                    status_update["message"] = f"Running diffusion with prompt: {prompt}"
+                elif "Successfully generated" in text and "with style" in text:
+                    status_update["message"] = text
+                elif "Diffusion in progress" in text:
+                    status_update["message"] = f"Diffusion in progress: {progress}%"
+                elif "Augmentation pipeline completed" in text:
+                    status_update["status"] = "Completed"
+                    status_update["message"] = "Diffusion completed successfully"
+                elif "Failed" in text or "Error" in text:
+                    status_update["message"] = text
+                
+                # Update diffusion status
+                diffusion_status.update(status_update)
+
         # Wait for the process to finish
         await process.wait()
         
+        # Final status update
         if process.returncode == 0:
+            # Successful completion
+            diffusion_status.update({
+                "status": "Completed",
+                "message": "Diffusion process completed successfully",
+                "progress": 100
+            })
             logger.info("Diffusion process completed successfully")
-            diffusion_status["status"] = "Completed"
-            diffusion_status["progress"] = 100
-            diffusion_status["message"] = "Diffusion completed successfully"
         else:
-            logger.error("Diffusion process failed")
-            diffusion_status["status"] = "Failed"
-            diffusion_status["message"] = "Diffusion process failed"
+            # Error occurred
+            diffusion_status.update({
+                "status": "Failed",
+                "message": "Diffusion process failed"
+            })
+            logger.error(f"Diffusion process failed with return code {process.returncode}")
     except Exception as e:
         logger.exception(f"Error in diffusion task: {e}")
         diffusion_status["status"] = "Failed"
