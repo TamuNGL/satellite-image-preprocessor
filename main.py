@@ -1357,8 +1357,8 @@ async def get_augmented_images(
                             all_files.append({
                                 "style": style_dir,
                                 "filename": filename,
-                                "image_url": f"/static/augmented-images/{style_dir}/{filename}",
-                                "thumbnail_url": f"/static/augmented-images/thumbnails/{style_dir}_{filename}",
+                                "image_url": f"http://localhost:8000/static/augmented-images/{style_dir}/{filename}",
+                                "thumbnail_url": f"http://localhost:8000/static/augmented-images/thumbnails/{style_dir}_{filename}",
                                 "file_size": os.path.getsize(file_path),
                                 "file_modified_time": int(os.path.getmtime(file_path))
                             })
