@@ -1174,7 +1174,13 @@ async def run_diffusion_task():
         
         # Process output while the subprocess runs
         progress_pattern = r'\[\s*(\d+)%\]'  # Pattern to match progress indicators like [50%]
+        task_progress_pattern = r'Processing image \[(\d+)/(\d+)\].*(\d+)%'  # Pattern to match task progress
+        style_progress_pattern = r'Processing style: .+ - (\d+)/(\d+)'  # Pattern to match style progress
+        overall_progress_pattern = r'progress=(\d+\.\d+)'  # Pattern to match explicit overall progress
+        
         last_progress = 0
+        total_styles = 1  # Default in case we can't determine actual count
+        total_images = 1  # Default in case we can't determine actual count
         
         while True:
             # Read a line from stdout or stderr
@@ -1184,9 +1190,6 @@ async def run_diffusion_task():
                 if not err_line:
                     break
                 line = err_line
-                msg_type = "error"
-            else:
-                msg_type = "info"
                 
             # Convert line to string and clean it
             text = line.decode('utf-8').strip()
@@ -1196,69 +1199,84 @@ async def run_diffusion_task():
                 continue
                 
             # Skip redundant timestamps if present in log messages
-            if text.startswith("20"):  # Skip date/timestamp prefix like "2023-04-05"
-                parts = text.split(" - ", 2)
-                if len(parts) >= 3:
-                    # Extract just the message part (remove timestamp and logger name)
-                    text = parts[2]
-                    
-            # Extract progress if present
+            if text.startswith("20"):  
+                text = ' '.join(text.split(' ')[2:])
+            
+            # Extract progress information:
+            # First try to get explicit overall progress
+            overall_match = re.search(overall_progress_pattern, text)
+            if overall_match:
+                progress = float(overall_match.group(1))
+                diffusion_status["progress"] = int(progress)
+            
+            # Then check for style count information
+            style_match = re.search(style_progress_pattern, text)
+            if style_match:
+                current_style = int(style_match.group(1))
+                total_styles = int(style_match.group(2))
+            
+            # Then check for image count information to calculate overall progress
+            image_match = re.search(task_progress_pattern, text)
+            if image_match:
+                current_image = int(image_match.group(1))
+                total_images = int(image_match.group(2))
+                current_progress = int(image_match.group(3))
+                
+                # Calculate overall progress: (completed_styles + (current_style_progress / 100)) / total_styles * 100
+                completed_styles = current_style - 1
+                style_fraction = current_image / total_images
+                overall_progress = (completed_styles + style_fraction) / total_styles * 100
+                diffusion_status["progress"] = int(overall_progress)
+            
+            # Extract progress from standard progress pattern as fallback
             progress_match = re.search(progress_pattern, text)
-            progress = None
-            if progress_match:
-                # If it's a progress message, format it cleanly
+            if progress_match and not overall_match and not image_match:
                 progress = int(progress_match.group(1))
-                last_progress = progress  # Remember the last progress value
                 
-                # Extract the text after the progress indicator
-                message_text = re.sub(progress_pattern, '', text).strip()
-                
-                # Only keep one copy of the progress message
-                if "Diffusion in progress" in message_text:
-                    text = f"[{progress}%] {message_text}"
-                else:
-                    # For other messages with progress, keep the format
-                    text = f"[{progress}%] {message_text}"
+                # Only use this progress if it's for a single image and we don't have better progress info
+                if "[" + str(progress) + "%]" in text:
+                    # This is just for a single image, so we need to adjust it based on our current position
+                    # in the overall pipeline
+                    completed_styles = current_style - 1 if 'current_style' in locals() else 0
+                    total_styles_val = total_styles if 'total_styles' in locals() else 1
+                    
+                    # Calculate style fraction
+                    style_fraction = (current_image - 1 + progress/100) / total_images if 'current_image' in locals() else progress/100
+                    overall_progress = (completed_styles + style_fraction) / total_styles_val * 100
+                    diffusion_status["progress"] = int(overall_progress)
             
             # Skip duplicate progress-only messages (like raw "Diffusion in progress: 50%")
-            if text.startswith("Diffusion in progress:"):
+            if text.startswith("Diffusion in progress:") and "Image:" not in text:
                 continue
                 
             # Add to unique log set and history
             if text not in diffusion_log_messages:
                 current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 diffusion_log_messages.add(text)
+                
+                # Determine log type based on content
+                log_type = "error" if ("error" in text.lower() or "exception" in text.lower()) else "info"
+                
+                # Add to history with limit
                 diffusion_log_history.append({
-                    "type": msg_type,
+                    "type": log_type,
                     "message": text,
                     "timestamp": current_time
                 })
                 
-                # Update status with progress if available
-                status_update = {"logs": diffusion_log_history.copy()}
-                if progress is not None:
-                    status_update["progress"] = progress
-                elif "Diffusion completed" in text:
-                    # Set to 100% when completion is reported
-                    status_update["progress"] = 100
+                # Trim history if too long
+                if len(diffusion_log_history) > MAX_LOG_HISTORY:
+                    diffusion_log_history = diffusion_log_history[-MAX_LOG_HISTORY:]
                 
-                # Update status based on specific messages
-                if "Running diffusion with prompt:" in text:
-                    prompt = text.split("Running diffusion with prompt:")[1].strip().strip("'")
-                    status_update["message"] = f"Running diffusion with prompt: {prompt}"
-                elif "Successfully generated" in text and "with style" in text:
-                    status_update["message"] = text
-                elif "Diffusion in progress" in text:
-                    status_update["message"] = f"Diffusion in progress: {progress}%"
-                elif "Augmentation pipeline completed" in text:
-                    status_update["status"] = "Completed"
-                    status_update["message"] = "Diffusion completed successfully"
-                    status_update["progress"] = 100
-                elif "Failed" in text or "Error" in text:
-                    status_update["message"] = text
+                # Update status message
+                diffusion_status["message"] = text
+                diffusion_status["logs"] = diffusion_log_history.copy()
                 
-                # Update diffusion status
-                diffusion_status.update(status_update)
+                # Log to server logs as well
+                if log_type == "error":
+                    logger.error(f"Diffusion: {text}")
+                else:
+                    logger.info(f"Diffusion: {text}")
 
         # Wait for the process to finish
         await process.wait()
