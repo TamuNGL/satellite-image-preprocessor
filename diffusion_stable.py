@@ -489,9 +489,20 @@ class SatelliteAugmenter:
             raw_percentage = (step_num / total_steps) * 100
             scaled_percentage = min(raw_percentage * 2, 100)  # Double the percentage but cap at 100%
             
-            # Only log on certain steps to avoid too much output
-            if step_num % max(1, total_steps // 10) == 0 or step_num == total_steps - 1:
-                debug_log(f"Diffusion in progress - Image: {filename}, Style: {style}", progress=scaled_percentage)
+            # Force a progress output at step 0 to ensure we see progress from the beginning
+            if step_num == 0:
+                debug_log(f"Diffusion starting - Image: {filename}, Style: {style}", progress=0.0)
+                
+            # Log progress more frequently for a smoother progress bar
+            # Report progress on more steps for a smoother UX
+            log_interval = max(1, total_steps // 20)  # More frequent updates (20 updates throughout the process)
+            if step_num % log_interval == 0 or step_num == total_steps - 1 or step_num == 0:
+                # Use a consistent format that our regex can reliably match
+                debug_log(f"Diffusion in progress - Image: {filename}, Style: {style} [{scaled_percentage:.1f}%]", progress=scaled_percentage)
+                
+            # Force a final progress update to ensure we reach 100%
+            if step_num == total_steps - 1:
+                debug_log(f"Diffusion completed - Image: {filename}, Style: {style} [100.0%]", progress=100.0)
         except Exception as e:
             # Log any errors but don't crash the callback
             debug_log(f"Error in progress logging: {e}", level="ERROR")

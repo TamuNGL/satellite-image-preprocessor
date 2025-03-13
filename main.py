@@ -26,6 +26,7 @@ from datetime import datetime
 import re
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
+import time
 
 DATA_DIR = "data"
 GEOJSON_DIR = os.path.join(DATA_DIR, "geojson_files")
@@ -102,20 +103,16 @@ processing_status = {
     "progress": "0%"
 }
 
-# In-memory status tracking for diffusion
+# State for diffusion process
 diffusion_status = {
     "status": "Idle",
     "progress": 0,
-    "message": "",
-    "logs": []
+    "message": "No diffusion process running",
+    "force": False
 }
-
-# Set to track unique log messages to prevent duplication
-diffusion_log_messages = set()
-diffusion_log_history = []  # Limited history of most recent logs
-
-# Maximum number of logs to keep in memory
-MAX_LOG_HISTORY = 200
+diffusion_log_messages = set()  # Track unique log messages
+diffusion_log_history = []      # Log history for UI display
+MAX_LOG_HISTORY = 1000          # Maximum number of log messages to keep
 
 # Pydantic models for request bodies
 class TransformationConfig(BaseModel):
@@ -1082,32 +1079,24 @@ class ForceParameter(BaseModel):
 async def run_diffusion(background_tasks: BackgroundTasks, params: ForceParameter = Body(default=None)):
     """
     Run the diffusion process as a background task.
-    
-    Parameters:
-    - force: If True, will regenerate images even if they already exist
     """
-    try:
-        if diffusion_status["status"] == "Running":
-            return {"status": "Diffusion already running"}
-        
-        # Get force parameter from request body
-        force = params.force if params else False
-        
-        # Update status
-        diffusion_status["status"] = "Running"
-        diffusion_status["progress"] = 0
-        diffusion_status["message"] = "Starting diffusion process"
-        diffusion_status["force"] = force
-        
-        # Start the diffusion process in the background
-        background_tasks.add_task(run_diffusion_task)
-        
-        return {"status": "Diffusion process started"}
-    except Exception as e:
-        logger.error(f"Error starting diffusion: {e}")
-        diffusion_status["status"] = "Failed"
-        diffusion_status["message"] = str(e)
-        raise HTTPException(status_code=500, detail=str(e))
+    global diffusion_status
+    
+    # Check if a diffusion process is already running
+    if diffusion_status["status"] == "Running":
+        raise HTTPException(status_code=400, detail="Diffusion process already running")
+    
+    # Reset the status for a new run
+    diffusion_status = {
+        "status": "Initializing",
+        "progress": 0,
+        "message": "Initializing diffusion process",
+        "force": params.force if params else False
+    }
+    
+    background_tasks.add_task(run_diffusion_task)
+    
+    return {"status": "started"}
 
 async def run_diffusion_task():
     """
@@ -1173,14 +1162,42 @@ async def run_diffusion_task():
         )
         
         # Process output while the subprocess runs
-        progress_pattern = r'\[\s*(\d+)%\]'  # Pattern to match progress indicators like [50%]
-        task_progress_pattern = r'Processing image \[(\d+)/(\d+)\].*(\d+)%'  # Pattern to match task progress
+        progress_pattern = r'\[\s*(\d+(?:\.\d+)?)%\]'  # Pattern to match progress indicators like [50%] or [50.5%]
+        task_progress_pattern = r'Processing image \[(\d+)/(\d+)\].*?(?:progress=|(?:\[(\d+(?:\.\d+)?)%\]))'  # Pattern to match task progress with percentages
         style_progress_pattern = r'Processing style: .+ - (\d+)/(\d+)'  # Pattern to match style progress
-        overall_progress_pattern = r'progress=(\d+\.\d+)'  # Pattern to match explicit overall progress
+        overall_progress_pattern = r'progress=(\d+(?:\.\d+)?)'  # Pattern to match explicit overall progress
+        # Updated pattern to match both old and new log formats
+        diffusion_progress_pattern = r'Diffusion (?:in progress|starting|completed) - Image: ([^,]+), Style: ([^,\[]+)(?:.*?\[(\d+(?:\.\d+)?)%\])?'
         
         last_progress = 0
         total_styles = 1  # Default in case we can't determine actual count
         total_images = 1  # Default in case we can't determine actual count
+        current_style = 1  # Starting with first style
+        current_image = 1  # Starting with first image
+        current_diffusion_progress = 0  # Progress of current image diffusion
+        completed_tasks_counter = 0  # Counter for completed tasks
+        
+        # Read config to get enabled styles and selected images
+        try:
+            with open(config_path, 'r') as f:
+                config = yaml.safe_load(f)
+                if config:
+                    # Count total styles
+                    total_styles = sum(1 for _, style in config.get('augmentation_styles', {}).items() 
+                                    if style.get('enabled', True))
+                    # Count total images
+                    total_images = len(config.get('selected_images', []))
+                    
+                    logger.info(f"Config loaded: {total_images} images, {total_styles} styles")
+        except Exception as e:
+            logger.error(f"Error loading config: {e}")
+            # Fall back to defaults
+            total_styles = 1  
+            total_images = 1
+        
+        # Calculate total tasks
+        total_tasks = total_styles * total_images
+        logger.info(f"Total tasks to process: {total_tasks}")
         
         while True:
             # Read a line from stdout or stderr
@@ -1202,48 +1219,153 @@ async def run_diffusion_task():
             if text.startswith("20"):  
                 text = ' '.join(text.split(' ')[2:])
             
+            # Debug log the raw text to help diagnose regex issues
+            logger.debug(f"Processing output line: {text}")
+            
             # Extract progress information:
             # First try to get explicit overall progress
             overall_match = re.search(overall_progress_pattern, text)
             if overall_match:
                 progress = float(overall_match.group(1))
                 diffusion_status["progress"] = int(progress)
+                logger.debug(f"Matched overall_progress_pattern: {progress}%")
             
+            # Look for diffusion progress for a specific image/style combination
+            diffusion_match = re.search(diffusion_progress_pattern, text)
+            if diffusion_match:
+                image_name = diffusion_match.group(1)
+                style_name = diffusion_match.group(2)
+                # Group 3 might not exist in all patterns
+                diffusion_progress = 0.0
+                if len(diffusion_match.groups()) >= 3 and diffusion_match.group(3):
+                    diffusion_progress = float(diffusion_match.group(3))
+                elif "starting" in text:
+                    diffusion_progress = 0.0
+                elif "completed" in text:
+                    diffusion_progress = 100.0
+                    
+                current_diffusion_progress = diffusion_progress
+                
+                # Calculate which task we're on (0-indexed)
+                current_task_index = (current_image - 1) * total_styles + (current_style - 1)
+                
+                # Each task represents (1/total_tasks) of the total progress
+                task_weight = 100.0 / total_tasks if total_tasks > 0 else 100.0
+                
+                # The progress contribution of the current task is (task_progress * task_weight / 100)
+                current_task_contribution = (diffusion_progress * task_weight) / 100.0
+                
+                # The progress contribution of completed tasks comes from our counter
+                completed_tasks_contribution = completed_tasks_counter * task_weight
+                
+                # Total progress is the sum of these two contributions, capped appropriately
+                if total_tasks > 0:
+                    overall_progress = completed_tasks_contribution + current_task_contribution
+                    capped_progress = min(overall_progress, 99.0) if overall_progress < 100.0 else overall_progress
+                    diffusion_status["progress"] = int(capped_progress)
+                    
+                    logger.debug(f"Calculated progress from diffusion: {capped_progress:.1f}% " +
+                                f"(Task {current_task_index+1}/{total_tasks}, Progress: {diffusion_progress:.1f}%, " +
+                                f"Weight: {task_weight:.1f}%, Contribution: {current_task_contribution:.1f}%, " +
+                                f"Completed: {completed_tasks_counter}, Completed contrib: {completed_tasks_contribution:.1f}%)")
+                
+                # Update the message to include clear progress information
+                diffusion_status["message"] = f"Processing image [{current_image}/{total_images}] {image_name} with style '{style_name}' - [{diffusion_progress:.1f}%]"
+                
             # Then check for style count information
             style_match = re.search(style_progress_pattern, text)
             if style_match:
                 current_style = int(style_match.group(1))
                 total_styles = int(style_match.group(2))
+                # Reset diffusion progress when starting a new style
+                current_diffusion_progress = 0
             
             # Then check for image count information to calculate overall progress
             image_match = re.search(task_progress_pattern, text)
             if image_match:
                 current_image = int(image_match.group(1))
                 total_images = int(image_match.group(2))
-                current_progress = int(image_match.group(3))
                 
-                # Calculate overall progress: (completed_styles + (current_style_progress / 100)) / total_styles * 100
-                completed_styles = current_style - 1
-                style_fraction = current_image / total_images
-                overall_progress = (completed_styles + style_fraction) / total_styles * 100
-                diffusion_status["progress"] = int(overall_progress)
+                # Reset diffusion progress when starting a new image
+                if "Diffusion in progress" not in text:
+                    current_diffusion_progress = 0
+                
+                # Recalculate overall progress with the same formula as above
+                current_task_index = (current_image - 1) * total_styles + (current_style - 1)
+                total_tasks = total_styles * total_images
+                task_weight = 100.0 / total_tasks if total_tasks > 0 else 100.0
+                
+                current_task_contribution = (current_diffusion_progress * task_weight) / 100.0
+                completed_tasks_contribution = completed_tasks_counter * task_weight
+                
+                if total_tasks > 0:
+                    overall_progress = completed_tasks_contribution + current_task_contribution
+                    capped_progress = min(overall_progress, 99.0) if overall_progress < 100.0 else overall_progress
+                    diffusion_status["progress"] = int(capped_progress)
+                    
+                    logger.debug(f"Task progress - Image {current_image}/{total_images}, " +
+                                f"Style {current_style}/{total_styles}, Progress: {capped_progress:.1f}%")
+            
+            # Handle SUCCESSFULLY COMPLETED message to update progress correctly
+            if "SUCCESSFULLY COMPLETED DIFFUSION" in text:
+                # Extract the image name and style from the success message
+                success_match = re.search(r"SUCCESSFULLY COMPLETED DIFFUSION FOR ([^ ]+) WITH STYLE '([^']+)'", text)
+                if success_match:
+                    completed_image = success_match.group(1)
+                    completed_style = success_match.group(2)
+                    logger.debug(f"Completed task for image {completed_image} with style {completed_style}")
+                    
+                    # Increment our counter for completed tasks
+                    completed_tasks_counter += 1
+                    logger.info(f"Task completed! Total completed tasks: {completed_tasks_counter}/{total_tasks}")
+                    
+                    # Calculate progress based on completed tasks
+                    if total_tasks > 0:
+                        task_weight = 100.0 / total_tasks
+                        # The completed tasks contribute their full weight to the progress
+                        completed_progress = completed_tasks_counter * task_weight
+                        # Cap at 100% if all tasks are done
+                        if completed_tasks_counter >= total_tasks:
+                            completed_progress = 100.0
+                            
+                        diffusion_status["progress"] = int(completed_progress)
+                        logger.info(f"Task {completed_tasks_counter}/{total_tasks} completed - Progress: {completed_progress:.1f}%")
             
             # Extract progress from standard progress pattern as fallback
             progress_match = re.search(progress_pattern, text)
-            if progress_match and not overall_match and not image_match:
-                progress = int(progress_match.group(1))
+            if progress_match and not overall_match and not diffusion_match and not image_match:
+                progress = float(progress_match.group(1))
                 
                 # Only use this progress if it's for a single image and we don't have better progress info
-                if "[" + str(progress) + "%]" in text:
-                    # This is just for a single image, so we need to adjust it based on our current position
-                    # in the overall pipeline
-                    completed_styles = current_style - 1 if 'current_style' in locals() else 0
-                    total_styles_val = total_styles if 'total_styles' in locals() else 1
+                if "[" + str(progress) + "%]" in text or f"[{progress:.1f}%]" in text:
+                    # Update the current diffusion progress
+                    current_diffusion_progress = progress
                     
-                    # Calculate style fraction
-                    style_fraction = (current_image - 1 + progress/100) / total_images if 'current_image' in locals() else progress/100
-                    overall_progress = (completed_styles + style_fraction) / total_styles_val * 100
-                    diffusion_status["progress"] = int(overall_progress)
+                    # Calculate overall progress with the same formula as above
+                    # Make sure we're using the correct task index for the current task
+                    current_task_index = (current_image - 1) * total_styles + (current_style - 1)
+                    total_tasks = total_styles * total_images
+                    
+                    if total_tasks > 0:
+                        task_weight = 100.0 / total_tasks
+                        
+                        # Calculate the contribution of the current task based on its progress
+                        current_task_contribution = (progress * task_weight) / 100.0
+                        
+                        # Use our counter for completed tasks contribution
+                        completed_tasks_contribution = completed_tasks_counter * task_weight
+                        
+                        overall_progress = completed_tasks_contribution + current_task_contribution
+                        
+                        # Cap progress at 99% until fully completed
+                        capped_progress = min(overall_progress, 99.0) if overall_progress < 100.0 else overall_progress
+                        diffusion_status["progress"] = int(capped_progress)
+                        
+                        logger.debug(f"Progress from pattern: {progress:.1f}% → Overall: {capped_progress:.1f}% " +
+                                    f"(Task {current_task_index+1}/{total_tasks}, " +
+                                    f"Task weight: {task_weight:.1f}%, " +
+                                    f"Completed tasks contrib: {completed_tasks_contribution:.1f}%, " +
+                                    f"Current task contrib: {current_task_contribution:.1f}%)")
             
             # Skip duplicate progress-only messages (like raw "Diffusion in progress: 50%")
             if text.startswith("Diffusion in progress:") and "Image:" not in text:
@@ -1312,21 +1434,31 @@ async def get_diffusion_status():
     """
     Get the current status of the diffusion process.
     """
-    # Add current timestamp to help with debugging
-    current_time = datetime.now().isoformat()
+    # Get a stable copy of the current status
+    current_status = diffusion_status.copy()
     
-    # Make a copy of the current status to avoid race conditions
-    status_copy = {
-        "status": diffusion_status["status"],
-        "progress": diffusion_status["progress"],
-        "message": diffusion_status["message"],
-        # Return only the most recent logs to limit payload size
-        "logs": diffusion_log_history[-100:] if diffusion_log_history else [],
-        "timestamp": current_time  # Add timestamp for debugging
-    }
+    # Make sure progress is present and is a number
+    if "progress" not in current_status or current_status["progress"] is None:
+        current_status["progress"] = 0
+    
+    # Ensure progress is an integer
+    try:
+        current_status["progress"] = int(current_status["progress"])
+    except (ValueError, TypeError):
+        current_status["progress"] = 0
+    
+    # Add a server timestamp to help track request timing
+    current_status["timestamp"] = time.time()
+    
+    # Add logs to the response
+    current_status["logs"] = diffusion_log_history[-100:] if diffusion_log_history else []
+    
+    # Add status info to logs to make sure it's surfaced in the UI
+    status_message = f"Progress: {current_status['progress']}%, Status: {current_status.get('status', 'Unknown')}"
+    logger.debug(f"Returning diffusion status: {status_message}")
     
     # Set response headers to prevent caching
-    response = JSONResponse(content=status_copy)
+    response = JSONResponse(content=current_status)
     response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     response.headers["Pragma"] = "no-cache"
     response.headers["Expires"] = "0"
