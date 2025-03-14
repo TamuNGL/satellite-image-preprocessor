@@ -229,7 +229,9 @@ async def get_uploaded_images(
             file_size = os.path.getsize(file_path)
             file_modified_time = os.path.getmtime(file_path)
             image_url = f"http://localhost:8000/static/images/{filename}"
-            thumbnail_url = f"http://localhost:8000/static/images/thumbnails/{filename}"
+            # Use jpg extension for thumbnails
+            thumbnail_filename = f"{os.path.splitext(filename)[0]}.jpg"
+            thumbnail_url = f"http://localhost:8000/static/images/thumbnails/{thumbnail_filename}"
             images.append({
                 "filename": filename,
                 "image_url": image_url,
@@ -543,11 +545,14 @@ async def upload_images(files: List[UploadFile] = File(...)):
                             break
                         await file_object.write(chunk)
 
-                # Create a thumbnail
+                # Create a thumbnail in JPEG format
                 image = Image.open(file_location)
                 image.thumbnail((128, 128))
-                thumbnail_path = os.path.join(thumbnail_dir, file.filename)
-                image.save(thumbnail_path)
+                # Generate thumbnail filename - keep the original name but change extension to jpg
+                thumbnail_filename = os.path.splitext(file.filename)[0] + ".jpg"
+                thumbnail_path = os.path.join(thumbnail_dir, thumbnail_filename)
+                # Save as JPEG with good quality
+                image.convert("RGB").save(thumbnail_path, "JPEG", quality=85)
 
                 saved_files.append(file.filename)
                 logger.info(f"Image {file.filename} uploaded and saved to {file_location}")
@@ -795,15 +800,18 @@ async def preprocess_images():
             else:
                 os.makedirs(thumbnail_dir)
 
-            # Generate new thumbnails for preprocessed images
+            # Generate new thumbnails for preprocessed images in JPEG format
             for image_name in os.listdir(TRANSFORMED_IMAGE_DIR):
                 image_path = os.path.join(TRANSFORMED_IMAGE_DIR, image_name)
                 if os.path.isfile(image_path):
                     try:
                         with Image.open(image_path) as img:
                             img.thumbnail((128, 128))
-                            thumbnail_path = os.path.join(thumbnail_dir, image_name)
-                            img.save(thumbnail_path)
+                            # Generate thumbnail filename with jpg extension
+                            thumbnail_filename = os.path.splitext(image_name)[0] + ".jpg"
+                            thumbnail_path = os.path.join(thumbnail_dir, thumbnail_filename)
+                            # Save as JPEG with good quality
+                            img.convert("RGB").save(thumbnail_path, "JPEG", quality=85)
                             logger.info(f"Thumbnail created for {image_name}")
                     except Exception as e:
                         logger.error(f"Failed to create thumbnail for {image_name}: {e}")
@@ -921,9 +929,13 @@ async def get_preprocessed_images(
                 continue
             file_path = os.path.join(TRANSFORMED_IMAGE_DIR, filename)
             stat = os.stat(file_path)
+            # Use jpg extension for thumbnails
+            thumbnail_filename = f"{os.path.splitext(filename)[0]}.jpg"
+            thumbnail_url = f"http://localhost:8000/static/preprocessed-images/thumbnails/{thumbnail_filename}"
             files.append({
                 "filename": filename,
                 "image_url": f"http://localhost:8000/static/preprocessed-images/{filename}", # Full URL instead of relative path
+                "thumbnail_url": thumbnail_url,
                 "file_size": stat.st_size,
                 "file_modified_time": int(stat.st_mtime)
             })
@@ -1492,13 +1504,17 @@ async def get_augmented_images(
                     if filename.lower().endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff')):
                         file_path = os.path.join(style_path, filename)
                         if os.path.isfile(file_path):
-                            # Create thumbnail if needed
-                            thumbnail_path = os.path.join(thumbnail_dir, f"{style_dir}_{filename}")
+                            # Create thumbnail if needed - use JPEG format for all thumbnails
+                            # Generate a consistent thumbnail filename with .jpg extension
+                            base_filename = os.path.splitext(filename)[0]
+                            thumbnail_filename = f"{style_dir}_{base_filename}.jpg"
+                            thumbnail_path = os.path.join(thumbnail_dir, thumbnail_filename)
                             if not os.path.exists(thumbnail_path):
                                 try:
                                     with Image.open(file_path) as img:
                                         img.thumbnail((128, 128))
-                                        img.save(thumbnail_path)
+                                        # Save as JPEG with good quality
+                                        img.convert("RGB").save(thumbnail_path, "JPEG", quality=85)
                                 except Exception as e:
                                     logger.error(f"Error creating thumbnail for {filename}: {e}")
                             
@@ -1506,7 +1522,7 @@ async def get_augmented_images(
                                 "style": style_dir,
                                 "filename": filename,
                                 "image_url": f"{base_url}/api/augmented-images/{style_dir}/{filename}",
-                                "thumbnail_url": f"{base_url}/api/augmented-images/thumbnails/{style_dir}_{filename}",
+                                "thumbnail_url": f"{base_url}/api/augmented-images/thumbnails/{thumbnail_filename}",
                                 "file_size": os.path.getsize(file_path),
                                 "file_modified_time": int(os.path.getmtime(file_path))
                             })
@@ -1733,6 +1749,10 @@ async def get_augmented_image_thumbnail(thumbnail_name: str):
     This endpoint is specifically for browser display from the frontend.
     """
     try:
+        # Ensure the thumbnail name has the .jpg extension
+        if not thumbnail_name.lower().endswith('.jpg'):
+            thumbnail_name = os.path.splitext(thumbnail_name)[0] + '.jpg'
+            
         thumbnail_path = os.path.join(AUGMENTED_IMAGES_DIR, "thumbnails", thumbnail_name)
         
         if not os.path.exists(thumbnail_path):
@@ -1772,6 +1792,56 @@ async def notify_completion():
     except Exception as e:
         logger.error(f"Error notifying frontend: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to send notification: {str(e)}")
+
+@app.get("/preview-image/{filename}", summary="Get JPEG preview version of an image")
+async def get_preview_image(filename: str, source: str = Query("original")):
+    """
+    Serve a JPEG preview of any image, converting from TIFF if necessary.
+    This is for browser display purposes where TIFF images can't be shown directly.
+    The source parameter can be 'original' or 'preprocessed'.
+    """
+    try:
+        # Determine source directory based on parameter
+        if source == "preprocessed":
+            source_dir = TRANSFORMED_IMAGE_DIR
+        else:
+            source_dir = IMAGE_DIR
+            
+        file_path = os.path.join(source_dir, filename)
+        
+        if not os.path.exists(file_path):
+            raise HTTPException(status_code=404, detail=f"Image not found: {filename}")
+        
+        # If it's already a JPEG or PNG, just serve it directly
+        if filename.lower().endswith(('.jpg', '.jpeg', '.png')):
+            return FileResponse(
+                file_path,
+                headers={"Access-Control-Allow-Origin": "*"}
+            )
+        
+        # For TIFF or other formats, convert to JPEG
+        try:
+            with Image.open(file_path) as img:
+                # Create a temporary JPEG file
+                temp_jpg_path = os.path.join(DATA_DIR, f"temp_{os.path.splitext(filename)[0]}.jpg")
+                img.convert("RGB").save(temp_jpg_path, "JPEG", quality=90)
+                
+                # Return the temporary file, which will be cleaned up later
+                return FileResponse(
+                    temp_jpg_path,
+                    headers={
+                        "Access-Control-Allow-Origin": "*",
+                        "Content-Disposition": f"inline; filename={os.path.splitext(filename)[0]}.jpg"
+                    }
+                )
+        except Exception as e:
+            logger.error(f"Error converting image to JPEG: {e}")
+            raise HTTPException(status_code=500, detail=f"Error converting image: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error serving preview image: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
