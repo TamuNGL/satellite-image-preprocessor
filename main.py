@@ -1794,16 +1794,21 @@ async def notify_completion():
         raise HTTPException(status_code=500, detail=f"Failed to send notification: {str(e)}")
 
 @app.get("/preview-image/{filename}", summary="Get JPEG preview version of an image")
-async def get_preview_image(filename: str, source: str = Query("original")):
+async def get_preview_image(filename: str, source: str = Query("original"), style: Optional[str] = None):
     """
     Serve a JPEG preview of any image, converting from TIFF if necessary.
     This is for browser display purposes where TIFF images can't be shown directly.
-    The source parameter can be 'original' or 'preprocessed'.
+    The source parameter can be 'original', 'preprocessed', or 'augmented'.
+    When source is 'augmented', the style parameter is required.
     """
     try:
         # Determine source directory based on parameter
         if source == "preprocessed":
             source_dir = TRANSFORMED_IMAGE_DIR
+        elif source == "augmented":
+            if not style:
+                raise HTTPException(status_code=400, detail="Style parameter is required for augmented images")
+            source_dir = os.path.join(AUGMENTED_IMAGES_DIR, style)
         else:
             source_dir = IMAGE_DIR
             
