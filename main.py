@@ -35,6 +35,7 @@ CROPPED_IMAGE_DIR = os.path.join(DATA_DIR, "preprocessed_images")
 TRANSFORMED_IMAGE_DIR = os.path.join(DATA_DIR, "preprocessed_images")
 STATIC_SAVE_DIR = os.path.join(DATA_DIR, "static/save")
 AUGMENTED_IMAGES_DIR = os.path.join(DATA_DIR, "augmented_images")
+TEMP_DIR = os.path.join(DATA_DIR, "temp_previews")  # New dedicated directory for temporary files
 
 # Configure logging
 logging.basicConfig(
@@ -42,6 +43,25 @@ logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
+
+# Function to clean up old temporary files that are older than the specified max_age in seconds
+def cleanup_temp_files(directory: str, max_age: int = 3600):  # Default is 1 hour
+    """
+    Clean up temporary files in the given directory that are older than max_age seconds.
+    """
+    now = time.time()
+    count = 0
+    try:
+        for filename in os.listdir(directory):
+            file_path = os.path.join(directory, filename)
+            if os.path.isfile(file_path):
+                file_age = now - os.path.getmtime(file_path)
+                if file_age > max_age:
+                    os.remove(file_path)
+                    count += 1
+        logger.debug(f"Cleaned up {count} old temporary files from {directory}")
+    except Exception as e:
+        logger.error(f"Error cleaning up temporary files: {e}")
 
 app = FastAPI(
     title="Satellite Image Preprocessor API",
@@ -79,6 +99,7 @@ directories = [
     TRANSFORMED_IMAGE_DIR,
     STATIC_SAVE_DIR,
     AUGMENTED_IMAGES_DIR,
+    TEMP_DIR,  # Add TEMP_DIR to the directories to ensure it exists
 ]
 for directory in directories:
     os.makedirs(directory, exist_ok=True)
@@ -1802,6 +1823,9 @@ async def get_preview_image(filename: str, source: str = Query("original"), styl
     When source is 'augmented', the style parameter is required.
     """
     try:
+        # Clean up old temporary files first (files older than 1 hour)
+        cleanup_temp_files(TEMP_DIR)
+        
         # Determine source directory based on parameter
         if source == "preprocessed":
             source_dir = TRANSFORMED_IMAGE_DIR
@@ -1827,16 +1851,21 @@ async def get_preview_image(filename: str, source: str = Query("original"), styl
         # For TIFF or other formats, convert to JPEG
         try:
             with Image.open(file_path) as img:
-                # Create a temporary JPEG file
-                temp_jpg_path = os.path.join(DATA_DIR, f"temp_{os.path.splitext(filename)[0]}.jpg")
+                # Create a unique filename to prevent conflicts
+                unique_id = int(time.time() * 1000)  # Milliseconds timestamp
+                temp_filename = f"{os.path.splitext(filename)[0]}_{unique_id}.jpg"
+                temp_jpg_path = os.path.join(TEMP_DIR, temp_filename)
+                
+                # Save as JPEG with good quality
                 img.convert("RGB").save(temp_jpg_path, "JPEG", quality=90)
                 
-                # Return the temporary file, which will be cleaned up later
+                # Return the temporary file
                 return FileResponse(
                     temp_jpg_path,
                     headers={
                         "Access-Control-Allow-Origin": "*",
-                        "Content-Disposition": f"inline; filename={os.path.splitext(filename)[0]}.jpg"
+                        "Content-Disposition": f"inline; filename={os.path.splitext(filename)[0]}.jpg",
+                        "Cache-Control": "max-age=3600"  # Cache for up to an hour
                     }
                 )
         except Exception as e:
