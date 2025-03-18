@@ -64,6 +64,7 @@ DEFAULT_CONFIG = {
     "guidance_scale": 7.5,
     "num_inference_steps": 100,
     "selected_images": [],  # Add selected_images field to default config
+    "multi_gpu": True,      # Enable multi-GPU support by default
     "controlnets": [
         {
             "type": "canny",
@@ -117,19 +118,38 @@ class SatelliteAugmenter:
         random.seed(seed)
         
     def setup_device(self):
-        """Set up the appropriate device for computation"""
-        if torch.backends.mps.is_available():
+        """Set up the appropriate device for computation with multi-GPU support"""
+        self.devices = []
+        self.multi_gpu = self.config.get("multi_gpu", True)
+        
+        # Check for CUDA (NVIDIA) GPUs
+        if torch.cuda.is_available():
+            num_gpus = torch.cuda.device_count()
+            if num_gpus > 1 and self.multi_gpu:
+                self.devices = [f"cuda:{i}" for i in range(num_gpus)]
+                self.device = "cuda"
+                gpu_names = [torch.cuda.get_device_name(i) for i in range(num_gpus)]
+                logger.info(f"Multi-GPU setup enabled with {num_gpus} GPUs: {', '.join(gpu_names)}")
+            else:
+                self.device = "cuda"
+                self.devices = ["cuda:0"]
+                logger.info(f"Using single GPU: {torch.cuda.get_device_name(0)}")
+        # Check for MPS (Apple Silicon)
+        elif torch.backends.mps.is_available():
             self.device = "mps"
-        elif torch.cuda.is_available():
-            self.device = "cuda"
+            self.devices = ["mps"]
+            logger.info("Using Apple MPS device")
+        # Fall back to CPU
         else:
             self.device = "cpu"
+            self.devices = ["cpu"]
+            logger.info("No GPU detected, using CPU")
         
+        # Depth estimator device setting
         self.depth_device = 0 if self.device in ["cuda", "mps"] else -1
-        logger.info(f"Using device: {self.device}")
         
     def load_models(self):
-        """Load the required models for image augmentation"""
+        """Load the required models for image augmentation with multi-GPU support"""
         logger.info("Loading models...")
         dtype = torch.float16 if self.device != "cpu" else torch.float32
         
@@ -137,7 +157,7 @@ class SatelliteAugmenter:
         self.controlnets = []
         self.controlnet_types = []
         
-        for controlnet_config in self.config.get("controlnets", []):
+        for i, controlnet_config in enumerate(self.config.get("controlnets", [])):
             model_path = controlnet_config.get("model_path")
             controlnet_type = controlnet_config.get("type")
             
@@ -145,7 +165,15 @@ class SatelliteAugmenter:
                 logger.warning(f"Skipping controlnet with missing configuration: {controlnet_config}")
                 continue
             
-            logger.info(f"Loading controlnet {controlnet_type} from {model_path}")
+            # Determine which device to place this controlnet on
+            if len(self.devices) > 1:
+                # Distribute controlnets across available devices using round-robin
+                target_device = self.devices[i % len(self.devices)]
+                logger.info(f"Loading controlnet {controlnet_type} from {model_path} on {target_device}")
+            else:
+                target_device = self.devices[0]
+                logger.info(f"Loading controlnet {controlnet_type} from {model_path}")
+            
             try:
                 # First try loading with fast processor
                 controlnet = ControlNetModel.from_pretrained(
@@ -155,6 +183,7 @@ class SatelliteAugmenter:
                     safety_checker=None,
                     low_cpu_mem_usage=True
                 )
+                controlnet.to(target_device)
             except Exception as e:
                 logger.warning(f"Error loading controlnet with optimized settings: {e}")
                 # Fall back to default loading
@@ -162,18 +191,38 @@ class SatelliteAugmenter:
                     model_path,
                     torch_dtype=dtype
                 )
+                controlnet.to(target_device)
+            
             self.controlnets.append(controlnet)
             self.controlnet_types.append(controlnet_type)
         
         if not self.controlnets:
             logger.warning("No controlnets configured. Using default controlnets.")
             self.controlnet_types = ["canny", "depth"]
-            self.controlnets = [
-                ControlNetModel.from_pretrained("lllyasviel/sd-controlnet-canny", torch_dtype=dtype),
-                ControlNetModel.from_pretrained("lllyasviel/sd-controlnet-depth", torch_dtype=dtype)
-            ]
+            
+            # Load default controlnets with device distribution if multiple devices available
+            if len(self.devices) > 1:
+                canny_device = self.devices[0]
+                depth_device = self.devices[1 % len(self.devices)]
+                
+                canny_controlnet = ControlNetModel.from_pretrained("lllyasviel/sd-controlnet-canny", torch_dtype=dtype)
+                canny_controlnet.to(canny_device)
+                
+                depth_controlnet = ControlNetModel.from_pretrained("lllyasviel/sd-controlnet-depth", torch_dtype=dtype)
+                depth_controlnet.to(depth_device)
+                
+                self.controlnets = [canny_controlnet, depth_controlnet]
+                logger.info(f"Loaded canny controlnet on {canny_device} and depth controlnet on {depth_device}")
+            else:
+                self.controlnets = [
+                    ControlNetModel.from_pretrained("lllyasviel/sd-controlnet-canny", torch_dtype=dtype).to(self.devices[0]),
+                    ControlNetModel.from_pretrained("lllyasviel/sd-controlnet-depth", torch_dtype=dtype).to(self.devices[0])
+                ]
         
         # Load base model - intentionally not setting use_fast for StableDiffusionPipeline as it's ignored
+        main_device = self.devices[0]  # Main model always on first device
+        logger.info(f"Loading base model on {main_device}")
+        
         try:
             # Try loading with optimized settings
             base_pipe = StableDiffusionPipeline.from_pretrained(
@@ -183,6 +232,7 @@ class SatelliteAugmenter:
                 safety_checker=None,
                 low_cpu_mem_usage=True
             )
+            base_pipe.to(main_device)
         except Exception as e:
             logger.warning(f"Error loading base model with optimized settings: {e}")
             # Fall back to default loading
@@ -190,6 +240,7 @@ class SatelliteAugmenter:
                 self.config["base_model_id"], 
                 torch_dtype=dtype
             )
+            base_pipe.to(main_device)
         
         # Create pipeline with configured control models
         self.pipe = StableDiffusionControlNetImg2ImgPipeline(
@@ -203,11 +254,17 @@ class SatelliteAugmenter:
             controlnet=self.controlnets
         )
         
-        self.pipe.to(self.device)
+        self.pipe.to(main_device)
         
         # Enable memory optimizations
         if self.device == "cuda" and hasattr(self.pipe, "enable_xformers_memory_efficient_attention"):
             self.pipe.enable_xformers_memory_efficient_attention()
+            logger.info("Enabled xformers memory efficient attention")
+            
+        # Enable model CPU offloading if multiple GPUs are available
+        if len(self.devices) > 1 and hasattr(self.pipe, "enable_model_cpu_offload"):
+            self.pipe.enable_model_cpu_offload()
+            logger.info("Enabled model CPU offloading for multi-GPU setup")
         
         # Load depth estimator if a depth controlnet is configured
         if "depth" in self.controlnet_types:
@@ -765,6 +822,8 @@ def parse_arguments():
     parser.add_argument("--steps", type=int, help="Number of inference steps")
     parser.add_argument("--seed", type=int, help="Random seed")
     parser.add_argument("--force", action="store_true", help="Force regeneration of images")
+    parser.add_argument("--multi-gpu", action="store_true", help="Enable multi-GPU processing if available")
+    parser.add_argument("--single-gpu", action="store_true", help="Disable multi-GPU processing even if multiple GPUs are available")
     args = parser.parse_args()
     return args
 
@@ -794,6 +853,12 @@ def main():
         
     if args.output:
         config["output_dir"] = args.output
+    
+    # Handle GPU configuration
+    if args.multi_gpu:
+        config["multi_gpu"] = True
+    elif args.single_gpu:
+        config["multi_gpu"] = False
         
     # Initialize and run augmenter
     augmenter = SatelliteAugmenter(config)

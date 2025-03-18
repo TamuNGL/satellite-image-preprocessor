@@ -203,6 +203,7 @@ class DiffusionConfig(BaseModel):
     save_control_images: bool = False
     geojson_filename: Optional[str] = None
     selected_images: List[str] = []  # Add selected images field with empty list default
+    multi_gpu: bool = True  # Enable multi-GPU support by default
     controlnets: List[ControlNet] = []
     augmentation_styles: Dict[str, AugmentationStyle] = {}
     
@@ -1163,6 +1164,22 @@ async def run_diffusion_task():
         if diffusion_status.get("force", False):
             command.append("--force")
             logger.info(f"Adding --force flag to the command")
+        
+        # Check for multi-GPU flag in config
+        try:
+            with open(config_path, 'r') as f:
+                config = yaml.safe_load(f)
+                if config and config.get('multi_gpu', True):
+                    command.append("--multi-gpu")
+                    logger.info("Adding --multi-gpu flag to the command")
+                elif config and not config.get('multi_gpu', True):
+                    command.append("--single-gpu")
+                    logger.info("Adding --single-gpu flag to the command")
+        except Exception as e:
+            logger.error(f"Error reading config for GPU mode: {e}")
+            # Default to multi-GPU if error occurs
+            command.append("--multi-gpu")
+            logger.info("Adding default --multi-gpu flag to the command")
         
         logger.info(f"Running diffusion pipeline")
         
