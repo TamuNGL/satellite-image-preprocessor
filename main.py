@@ -7,7 +7,7 @@ import os
 from preprocessor import SatelliteImagePreprocessor, category_mapping
 from image_transformations import RandomAffineFunctional, RandomResizedCropFunctional
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, root_validator
 from typing import Optional, List, Dict, Any, Union
 import uvicorn
 import logging
@@ -178,7 +178,10 @@ class ControlNetParameter(BaseModel):
 
 class ControlNet(BaseModel):
     type: str
-    model_path: str
+    model_path: Optional[str] = None
+    flux_model_path: Optional[str] = None
+    adapter_name: Optional[str] = None
+    adapter_weight: Optional[float] = None
     parameters: Optional[Dict[str, Any]] = None
     enabled: bool = True
     
@@ -195,11 +198,13 @@ class AugmentationStyle(BaseModel):
 class DiffusionConfig(BaseModel):
     seed: int = 42
     base_model_id: str = "stable-diffusion-v1-5/stable-diffusion-v1-5"
+    model_type: str = "stable-diffusion"  # Can be 'stable-diffusion' or 'flux'
     target_size: List[int] = [512, 512]
     strength: float = 0.5
     guidance_scale: float = 10.0
     num_inference_steps: int = 100
     batch_size: int = 1
+    max_sequence_length: Optional[int] = 256  # For FLUX models
     save_control_images: bool = False
     geojson_filename: Optional[str] = None
     selected_images: List[str] = []  # Add selected images field with empty list default
@@ -1072,19 +1077,26 @@ async def configure_diffusion(config: DiffusionConfig):
         config_dict = config.dict()
         
         # Filter enabled controlnets only
-        config_dict["controlnets"] = [c for c in config_dict["controlnets"] if c["enabled"]]
+        filtered_controlnets = []
+        for controlnet in config_dict["controlnets"]:
+            if controlnet.get("enabled", True):
+                # If using FLUX model, ensure model_path has a value even if it's just a default
+                if config_dict["model_type"] == "flux" and not controlnet.get("model_path"):
+                    controlnet["model_path"] = "black-forest-labs/FLUX.1-schnell"
+                # For stable diffusion, model_path is required
+                elif config_dict["model_type"] == "stable-diffusion" and not controlnet.get("model_path"):
+                    raise HTTPException(status_code=422, detail=f"model_path is required for stable-diffusion controlnet: {controlnet}")
+                filtered_controlnets.append(controlnet)
+                
+        config_dict["controlnets"] = filtered_controlnets
         
-        # Keep all styles but make sure the 'enabled' flag is preserved
-        styles_with_flags = {}
-        for style_name, style in config_dict["augmentation_styles"].items():
-            # Ensure the enabled flag is preserved in the config
-            style_copy = dict(style)
-            # Set enabled to False by default if it's not present
-            if "enabled" not in style_copy:
-                style_copy["enabled"] = True
-            styles_with_flags[style_name] = style_copy
-            
-        config_dict["augmentation_styles"] = styles_with_flags
+        # Keep ONLY enabled styles - frontend has already filtered these
+        enabled_styles = config_dict["augmentation_styles"]
+        logger.info(f"Enabled styles from frontend: {list(enabled_styles.keys())}")
+        
+        # Force all included styles to have enabled=True
+        for style_name in enabled_styles:
+            enabled_styles[style_name]["enabled"] = True
         
         # Set the correct geojson path
         if config_dict["geojson_filename"]:
@@ -1102,7 +1114,7 @@ async def configure_diffusion(config: DiffusionConfig):
         with open(config_path, 'w') as f:
             yaml.dump(config_dict, f, default_flow_style=False)
         
-        logger.info(f"Diffusion configuration saved to {config_path}")
+        logger.info(f"Diffusion configuration saved to {config_path} with styles: {list(enabled_styles.keys())}")
         return {"status": "Configuration saved successfully"}
     except Exception as e:
         logger.error(f"Error configuring diffusion: {e}")

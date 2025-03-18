@@ -174,35 +174,52 @@ class SatelliteAugmenter:
         dtype = torch.float16 if self.device != "cpu" else torch.float32
         
         # Determine if we're using FLUX models
-        using_flux = self.config["model_type"].lower() == "flux"
+        using_flux = self.config.get("model_type", "").lower() == "flux"
         
-        # Initialize processors for FLUX controlnets
+        # Initialize processors for FLUX controlnets early
         if using_flux:
-            self.canny_processor = CannyDetector()
-            self.depth_processor = DepthPreprocessor.from_pretrained("LiheYoung/depth-anything-large-hf")
+            try:
+                logger.info("Initializing FLUX processors...")
+                self.canny_processor = CannyDetector()
+                self.depth_processor = DepthPreprocessor.from_pretrained("LiheYoung/depth-anything-large-hf")
+                logger.info("Successfully initialized FLUX processors")
+            except Exception as e:
+                logger.warning(f"Error initializing FLUX processors: {e}")
+                logger.warning("Will continue without control image support")
+                self.canny_processor = None
+                self.depth_processor = None
         
         # Load ControlNet models based on configuration
         self.controlnets = []
         self.controlnet_types = []
         
         for i, controlnet_config in enumerate(self.config.get("controlnets", [])):
-            model_path = controlnet_config.get("model_path" if not using_flux else "flux_model_path")
+            if not controlnet_config.get("enabled", True):
+                continue
+                
             controlnet_type = controlnet_config.get("type")
             
-            if not model_path or not controlnet_type:
-                logger.warning(f"Skipping controlnet with missing configuration: {controlnet_config}")
-                continue
-            
-            # Determine which device to place this controlnet on
-            target_device = self.devices[i % len(self.devices)] if len(self.devices) > 1 else self.devices[0]
-            logger.info(f"Loading controlnet {controlnet_type} from {model_path} on {target_device}")
-            
-            try:
-                if using_flux:
-                    # For FLUX models, we'll load the LoRA adapters later
-                    self.controlnet_types.append(controlnet_type)
+            if using_flux:
+                # For FLUX models, we need the controlnet type
+                if not controlnet_type:
+                    logger.warning(f"Skipping FLUX controlnet with missing type: {controlnet_config}")
                     continue
-                else:
+                    
+                # Add the controlnet type and continue - we'll load adapters later
+                self.controlnet_types.append(controlnet_type)
+                continue
+            else:
+                # For stable diffusion, we need both model_path and type
+                model_path = controlnet_config.get("model_path")
+                if not model_path or not controlnet_type:
+                    logger.warning(f"Skipping controlnet with missing configuration: {controlnet_config}")
+                    continue
+                
+                # Determine which device to place this controlnet on
+                target_device = self.devices[i % len(self.devices)] if len(self.devices) > 1 else self.devices[0]
+                logger.info(f"Loading controlnet {controlnet_type} from {model_path} on {target_device}")
+                
+                try:
                     # Load standard ControlNet model
                     controlnet = ControlNetModel.from_pretrained(
                         model_path,
@@ -214,9 +231,9 @@ class SatelliteAugmenter:
                     controlnet.to(target_device)
                     self.controlnets.append(controlnet)
                     self.controlnet_types.append(controlnet_type)
-            except Exception as e:
-                logger.warning(f"Error loading controlnet: {e}")
-                continue
+                except Exception as e:
+                    logger.warning(f"Error loading controlnet: {e}")
+                    continue
         
         # Load base model
         main_device = self.devices[0]  # Main model always on first device
@@ -238,21 +255,43 @@ class SatelliteAugmenter:
                 
                 # Create FLUX ControlNet pipeline
                 self.pipe = FluxControlPipeline.from_pretrained(
-                    "black-forest-labs/FLUX.1-dev",
+                    base_pipe.name_or_path,  # Use the same model path for consistency
                     torch_dtype=torch.bfloat16
                 ).to(main_device)
                 
+                # Create a standard FLUX pipeline as fallback if controlnet fails
+                self.pipe_img2img = base_pipe
+                
                 # Load LoRA adapters for each controlnet
+                adapters_loaded = False
                 for controlnet_config in self.config.get("controlnets", []):
                     if controlnet_config.get("enabled", True):
                         adapter_name = controlnet_config.get("adapter_name")
                         adapter_weight = controlnet_config.get("adapter_weight", 0.85)
                         flux_model_path = controlnet_config.get("flux_model_path")
                         
-                        if adapter_name and flux_model_path:
-                            self.pipe.load_lora_weights(flux_model_path, adapter_name=adapter_name)
-                            self.pipe.set_adapters(adapter_name, adapter_weight)
-                            logger.info(f"Loaded FLUX adapter {adapter_name} with weight {adapter_weight}")
+                        if adapter_name and flux_model_path and flux_model_path.strip():
+                            try:
+                                self.pipe.load_lora_weights(flux_model_path, adapter_name=adapter_name)
+                                self.pipe.set_adapters(adapter_name, adapter_weight)
+                                adapters_loaded = True
+                                logger.info(f"Loaded FLUX adapter {adapter_name} with weight {adapter_weight}")
+                            except Exception as e:
+                                logger.warning(f"Failed to load FLUX adapter {adapter_name}: {e}")
+                        else:
+                            logger.warning(f"Skipping FLUX adapter with missing name or path: {controlnet_config}")
+                
+                # If no adapters were loaded successfully, log a warning
+                if not adapters_loaded:
+                    logger.warning("No FLUX adapters were loaded successfully. Will use base model without control.")
+                    
+                # Make sure we have canny and depth processors regardless of adapter loading
+                try:
+                    self.canny_processor = CannyDetector()
+                    self.depth_processor = DepthPreprocessor.from_pretrained("LiheYoung/depth-anything-large-hf")
+                    logger.info("Successfully loaded control image processors for FLUX")
+                except Exception as e:
+                    logger.warning(f"Failed to load control image processors for FLUX: {e}")
             else:
                 # Load standard Stable Diffusion model
                 base_pipe = StableDiffusionPipeline.from_pretrained(
@@ -433,9 +472,9 @@ class SatelliteAugmenter:
         """Process a single image with the specified augmentation style"""
         filename = os.path.basename(image_path)
         
-        # Check if style exists in config before accessing
+        # Verify style exists in configuration
         if style not in self.config.get("augmentation_styles", {}):
-            debug_log(f"Style '{style}' not found in configuration", level="ERROR")
+            debug_log(f"Style '{style}' not found in configuration. Available styles: {list(self.config.get('augmentation_styles', {}).keys())}", level="ERROR")
             return None, False
             
         style_config = self.config["augmentation_styles"][style]
@@ -468,29 +507,35 @@ class SatelliteAugmenter:
                     debug_log(f"Generating {controlnet_type} control image for FLUX")
                     control_start = time.time()
                     
-                    if controlnet_type == "canny":
-                        control_image = self.canny_processor(
-                            original_image,
-                            low_threshold=50,
-                            high_threshold=200,
-                            detect_resolution=1024,
-                            image_resolution=1024
-                        )
-                    elif controlnet_type == "depth":
-                        control_image = self.depth_processor(original_image)[0].convert("RGB")
-                    else:
-                        debug_log(f"Unsupported FLUX controlnet type: {controlnet_type}", level="WARNING")
+                    try:
+                        if controlnet_type == "canny" and hasattr(self, "canny_processor") and self.canny_processor is not None:
+                            control_image = self.canny_processor(
+                                original_image,
+                                low_threshold=50,
+                                high_threshold=200,
+                                detect_resolution=1024,
+                                image_resolution=1024
+                            )
+                            control_images.append(control_image)
+                            debug_log(f"Generated canny control image in {time.time() - control_start:.2f}s")
+                        elif controlnet_type == "depth" and hasattr(self, "depth_processor") and self.depth_processor is not None:
+                            control_image = self.depth_processor(original_image)[0].convert("RGB")
+                            control_images.append(control_image)
+                            debug_log(f"Generated depth control image in {time.time() - control_start:.2f}s")
+                        else:
+                            debug_log(f"Skipping {controlnet_type} control image - processor not available", level="WARNING")
+                            continue
+                        
+                        # Save control images if configured
+                        if self.config["save_control_images"]:
+                            control_dir = os.path.join(self.config["output_dir"], "control_images")
+                            os.makedirs(control_dir, exist_ok=True)
+                            control_image.save(os.path.join(control_dir, f"{controlnet_type}_{filename}"))
+                            debug_log(f"Saved {controlnet_type} control image")
+                    except Exception as e:
+                        debug_log(f"Error generating {controlnet_type} control image: {e}", level="WARNING")
+                        debug_log(f"Will continue without this control type")
                         continue
-                    
-                    control_images.append(control_image)
-                    debug_log(f"Generated {controlnet_type} control image in {time.time() - control_start:.2f}s")
-                    
-                    # Save control images if configured
-                    if self.config["save_control_images"]:
-                        control_dir = os.path.join(self.config["output_dir"], "control_images")
-                        os.makedirs(control_dir, exist_ok=True)
-                        control_image.save(os.path.join(control_dir, f"{controlnet_type}_{filename}"))
-                        debug_log(f"Saved {controlnet_type} control image")
                 
                 # Run FLUX diffusion
                 debug_log(f"Running FLUX diffusion with prompt: '{style_config['prompt']}'")
@@ -503,32 +548,75 @@ class SatelliteAugmenter:
                     if not control_images:
                         debug_log(f"No valid control images could be generated for {filename} using FLUX without controlnet", level="WARNING")
                         control_image_arg = None
+                        
+                        # Use base FLUX model without control
+                        debug_log(f"Using base FLUX model without control images")
+                        result = self.pipe_img2img(
+                            prompt=style_config["prompt"],
+                            negative_prompt=style_config.get("negative_prompt", ""),
+                            height=target_size[1],
+                            width=target_size[0],
+                            num_inference_steps=self.config["num_inference_steps"],
+                            guidance_scale=self.config["guidance_scale"],
+                            max_sequence_length=self.config.get("max_sequence_length", 256),
+                            generator=generator,
+                            callback_on_step_end=lambda pipe, step_index, timestep, callback_kwargs: self._log_progress(
+                                step_index,
+                                timestep,
+                                None,
+                                {"filename": filename, "style": style}
+                            )
+                        ).images[0]
                     else:
                         control_image_arg = control_images[0]  # FLUX only supports one control image at a time
-                    
-                    # Run the FLUX pipeline
-                    result = self.pipe(
-                        prompt=style_config["prompt"],
-                        negative_prompt=style_config.get("negative_prompt", ""),
-                        control_image=control_image_arg,
-                        height=target_size[1],
-                        width=target_size[0],
-                        num_inference_steps=self.config["num_inference_steps"],
-                        guidance_scale=self.config["guidance_scale"],
-                        max_sequence_length=self.config.get("max_sequence_length", 256),
-                        generator=generator,
-                        callback_on_step_end=lambda pipe, step_index, timestep, callback_kwargs: self._log_progress(
-                            step_index,
-                            timestep,
-                            None,
-                            {"filename": filename, "style": style}
-                        )
-                    ).images[0]
+                        
+                        try:
+                            # Run the FLUX controlnet pipeline
+                            result = self.pipe(
+                                prompt=style_config["prompt"],
+                                negative_prompt=style_config.get("negative_prompt", ""),
+                                control_image=control_image_arg,
+                                height=target_size[1],
+                                width=target_size[0],
+                                num_inference_steps=self.config["num_inference_steps"],
+                                guidance_scale=self.config["guidance_scale"],
+                                max_sequence_length=self.config.get("max_sequence_length", 256),
+                                generator=generator,
+                                callback_on_step_end=lambda pipe, step_index, timestep, callback_kwargs: self._log_progress(
+                                    step_index,
+                                    timestep,
+                                    None,
+                                    {"filename": filename, "style": style}
+                                )
+                            ).images[0]
+                        except Exception as control_error:
+                            debug_log(f"Error with FLUX controlnet pipeline: {control_error}", level="WARNING")
+                            debug_log(f"Falling back to base FLUX model without control", level="WARNING")
+                            
+                            # Fallback to base FLUX model
+                            result = self.pipe_img2img(
+                                prompt=style_config["prompt"],
+                                negative_prompt=style_config.get("negative_prompt", ""),
+                                height=target_size[1],
+                                width=target_size[0],
+                                num_inference_steps=self.config["num_inference_steps"],
+                                guidance_scale=self.config["guidance_scale"],
+                                max_sequence_length=self.config.get("max_sequence_length", 256),
+                                generator=generator,
+                                callback_on_step_end=lambda pipe, step_index, timestep, callback_kwargs: self._log_progress(
+                                    step_index,
+                                    timestep,
+                                    None,
+                                    {"filename": filename, "style": style}
+                                )
+                            ).images[0]
                     
                 except Exception as e:
                     debug_log(f"Error during FLUX diffusion: {e}", level="ERROR")
+                    import traceback
+                    debug_log(f"Traceback: {traceback.format_exc()}", level="ERROR")
                     return None, False
-                
+            
             else:
                 # Generate control images for standard Stable Diffusion
                 control_images = []
@@ -759,7 +847,7 @@ class SatelliteAugmenter:
             "images_dir": self.config.get("images_dir", ""),
             "output_dir": self.config.get("output_dir", ""),
             "active_controlnets": [cn["type"] for cn in self.config.get("controlnets", []) if cn.get("enabled", True)],
-            "active_styles": [s for s, cfg in self.config.get("augmentation_styles", {}).items() if cfg.get("enabled", True)],
+            "active_styles": list(self.config["augmentation_styles"].keys()),
             "selected_images": self.config.get("selected_images", [])
         }
         debug_log(f"Configuration summary: {json.dumps(config_summary, indent=2)}")
@@ -773,10 +861,14 @@ class SatelliteAugmenter:
         # Prepare directories
         os.makedirs(self.config["output_dir"], exist_ok=True)
         
-        # Determine styles to process
+        # Determine styles to process - only use styles from the config
         if not styles:
-            styles = [s for s, config in self.config["augmentation_styles"].items() 
-                      if config.get("enabled", True)]
+            # Only process styles explicitly in the configuration
+            styles = list(self.config["augmentation_styles"].keys())
+        else:
+            # Filter provided styles by those in the config
+            styles = [s for s in styles if s in self.config["augmentation_styles"]]
+        
         debug_log(f"Processing styles: {', '.join(styles)}")
         
         # Load GeoJSON data
@@ -887,7 +979,11 @@ def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
             with open(config_path, 'r') as f:
                 user_config = yaml.safe_load(f)
                 
-            # Merge user config with defaults
+            # Special handling for augmentation_styles - completely replace instead of merge
+            if "augmentation_styles" in user_config:
+                config["augmentation_styles"] = user_config.pop("augmentation_styles")
+            
+            # Merge the rest of the user config with defaults
             for key, value in user_config.items():
                 if key in config and isinstance(config[key], dict) and isinstance(value, dict):
                     config[key].update(value)
@@ -895,6 +991,7 @@ def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
                     config[key] = value
             
             logger.info(f"Loaded configuration from {config_path}")
+            logger.info(f"Enabled styles: {list(config['augmentation_styles'].keys())}")
         except Exception as e:
             logger.error(f"Error loading configuration: {e}")
     

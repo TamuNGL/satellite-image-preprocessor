@@ -17,7 +17,10 @@ augmentation_styles:
 base_model_id: stable-diffusion-v1-5/stable-diffusion-v1-5
 batch_size: 1
 controlnets:
-- enabled: true
+- adapter_name: null
+  adapter_weight: null
+  enabled: true
+  flux_model_path: null
   model_path: lllyasviel/sd-controlnet-canny
   parameters:
     blur_size:
@@ -26,23 +29,28 @@ controlnets:
     high_threshold: 200
     low_threshold: 100
   type: canny
-- enabled: true
+- adapter_name: null
+  adapter_weight: null
+  enabled: true
+  flux_model_path: null
   model_path: lllyasviel/sd-controlnet-depth
   parameters:
     lower_percentile: 5
     upper_percentile: 95
   type: depth
-geojson_filename: xView_train_sample.geojson
-geojson_path: data/geojson_files/xView_train_sample.geojson
+geojson_filename: xView_train_sample_cropped.geojson
+geojson_path: data/geojson_files/xView_train_sample_cropped.geojson
 guidance_scale: 10.0
 images_dir: data/preprocessed_images
+max_sequence_length: 256
+model_type: stable-diffusion
 multi_gpu: true
 num_inference_steps: 50
 output_dir: data/augmented_images
-save_control_images: false
+save_control_images: true
 seed: 42
 selected_images:
-- 31_crop_0_0.tif
+- 80_crop_512_512.tif
 strength: 0.6
 target_size:
 - 512
