@@ -146,10 +146,22 @@ class SatelliteAugmenter:
                 continue
             
             logger.info(f"Loading controlnet {controlnet_type} from {model_path}")
-            controlnet = ControlNetModel.from_pretrained(
-                model_path,
-                torch_dtype=dtype
-            )
+            try:
+                # First try loading with fast processor
+                controlnet = ControlNetModel.from_pretrained(
+                    model_path,
+                    torch_dtype=dtype,
+                    use_safetensors=True,
+                    safety_checker=None,
+                    low_cpu_mem_usage=True
+                )
+            except Exception as e:
+                logger.warning(f"Error loading controlnet with optimized settings: {e}")
+                # Fall back to default loading
+                controlnet = ControlNetModel.from_pretrained(
+                    model_path,
+                    torch_dtype=dtype
+                )
             self.controlnets.append(controlnet)
             self.controlnet_types.append(controlnet_type)
         
@@ -161,11 +173,23 @@ class SatelliteAugmenter:
                 ControlNetModel.from_pretrained("lllyasviel/sd-controlnet-depth", torch_dtype=dtype)
             ]
         
-        # Load base model
-        base_pipe = StableDiffusionPipeline.from_pretrained(
-            self.config["base_model_id"], 
-            torch_dtype=dtype
-        )
+        # Load base model - intentionally not setting use_fast for StableDiffusionPipeline as it's ignored
+        try:
+            # Try loading with optimized settings
+            base_pipe = StableDiffusionPipeline.from_pretrained(
+                self.config["base_model_id"], 
+                torch_dtype=dtype,
+                use_safetensors=True,
+                safety_checker=None,
+                low_cpu_mem_usage=True
+            )
+        except Exception as e:
+            logger.warning(f"Error loading base model with optimized settings: {e}")
+            # Fall back to default loading
+            base_pipe = StableDiffusionPipeline.from_pretrained(
+                self.config["base_model_id"], 
+                torch_dtype=dtype
+            )
         
         # Create pipeline with configured control models
         self.pipe = StableDiffusionControlNetImg2ImgPipeline(
@@ -379,89 +403,93 @@ class SatelliteAugmenter:
             debug_log(f"Running diffusion with prompt: '{style_config['prompt']}'")
             debug_log(f"Strength: {self.config['strength']}, Guidance scale: {self.config['guidance_scale']}, Steps: {self.config['num_inference_steps']}")
             
-            # Run diffusion
+            # Run diffusion with minimal parameters and NO callbacks
             diffusion_start = time.time()
-            pipe_kwargs = {"filename": filename, "style": style}
             
             try:
-                # Define the callback function
-                progress_callback = lambda step, timestep, latents: self._log_progress(step, timestep, latents, pipe_kwargs)
+                # Manually log progress since we're not using callbacks
+                debug_log(f"Diffusion starting for {filename} with style {style}: 0%", progress=0)
                 
-                # Try to use the pipeline with the best callback method for this version
-                # Different versions of diffusers have different callback parameters
-                try:
-                    result = self.pipe(
-                        prompt=style_config["prompt"],
-                        negative_prompt=style_config.get("negative_prompt", ""),
-                        image=original_image,
-                        control_image=control_images,
-                        strength=self.config["strength"],
-                        guidance_scale=self.config["guidance_scale"],
-                        num_inference_steps=self.config["num_inference_steps"],
-                        controlnet_conditioning_scale=conditioning_scale,
-                        callback_steps=max(1, self.config["num_inference_steps"]//10),
-                        callback=progress_callback
-                    )
-                except TypeError as e:
-                    # If callback isn't supported, try callback_on_step_end (newer versions)
-                    debug_log(f"Trying alternative callback method: {e}")
-                    result = self.pipe(
-                        prompt=style_config["prompt"],
-                        negative_prompt=style_config.get("negative_prompt", ""),
-                        image=original_image,
-                        control_image=control_images,
-                        strength=self.config["strength"],
-                        guidance_scale=self.config["guidance_scale"],
-                        num_inference_steps=self.config["num_inference_steps"],
-                        controlnet_conditioning_scale=conditioning_scale,
-                        callback_on_step_end=lambda step, timestep, latents, *args, **kwargs: self._log_progress(step, timestep, latents, pipe_kwargs)
-                    )
+                # Create a properly structured callback that works with controlnet pipeline
+                def simple_progress_callback(pipe, step_index, timestep, callback_kwargs):
+                    try:
+                        # Note: pipe is the pipeline object, step_index is the actual step number
+                        total_steps = self.config["num_inference_steps"]
+                        # Calculate percentage
+                        percentage = (step_index / total_steps) * 100
+                        
+                        # Log at reasonable intervals
+                        if step_index == 0 or step_index == total_steps - 1 or step_index % max(1, total_steps // 10) == 0:
+                            debug_log(f"Diffusion progress - Image: {filename}, Style: {style} [{percentage:.1f}%]", progress=percentage)
+                        
+                        # IMPORTANT: Return callback_kwargs unchanged to avoid errors
+                        return callback_kwargs
+                    except Exception as e:
+                        # Just log the error but don't interrupt the process
+                        debug_log(f"Error in progress callback: {str(e)}", level="ERROR")
+                        # Return original kwargs to avoid breaking the pipeline
+                        return callback_kwargs
                 
-                # Check if result has images attribute before accessing
+                # Most minimal possible call to avoid errors
+                pipe_kwargs = {
+                    "prompt": style_config["prompt"],
+                    "negative_prompt": style_config.get("negative_prompt", ""),
+                    "image": original_image,
+                    "control_image": control_images,
+                    "num_inference_steps": self.config["num_inference_steps"],
+                    "strength": self.config["strength"],
+                    "guidance_scale": self.config["guidance_scale"],
+                    "controlnet_conditioning_scale": conditioning_scale,
+                    "callback_on_step_end": simple_progress_callback  # Add back callback
+                }
+                
+                # NO callbacks to avoid the error
+                result = self.pipe(**pipe_kwargs)
+                
+                # Update progress to 100% after completion
+                debug_log(f"Diffusion completed for {filename} with style {style}: 100%", progress=100)
+                
                 if not hasattr(result, 'images') or len(result.images) == 0:
-                    debug_log(f"Diffusion for {filename} with style {style} did not return any images", level="ERROR")
+                    debug_log(f"No images generated by diffusion", level="ERROR")
                     return None, False
-                    
-                augmented = result.images[0]
-            except Exception as e:
-                debug_log(f"Error during diffusion for {filename} with style {style}: {e}", level="ERROR")
-                return None, False
-            
-            diffusion_time = time.time() - diffusion_start
-            
-            # Ensure num_inference_steps is valid before division
-            try:
-                num_steps = int(self.config.get('num_inference_steps', 100))
-                if not isinstance(num_steps, int) or num_steps <= 0:
-                    raise ValueError(f"Invalid num_inference_steps: {num_steps}")
-            except (ValueError, TypeError):
-                # Use default if invalid
-                num_steps = 100  # Use default if invalid
                 
-            debug_log(f"Diffusion completed in {diffusion_time:.2f}s ({num_steps} steps, {diffusion_time/num_steps:.3f}s per step)")
-            
-            # Report 100% completion
-            debug_log(f"Diffusion complete - Image: {filename}, Style: {style}", progress=100.0)
-            
-            # Save augmented image
-            debug_log(f"Saving augmented image to {output_path}")
-            augmented.save(output_path)
-            debug_log(f"Successfully saved augmented image for {filename} with style {style}")
-            return output_path, True
+                augmented = result.images[0]
+                diffusion_time = time.time() - diffusion_start
+                
+                # Log information after completion
+                debug_log(f"Diffusion completed in {diffusion_time:.2f}s ({self.config['num_inference_steps']} steps)")
+                
+                # Save augmented image
+                debug_log(f"Saving augmented image to {output_path}")
+                augmented.save(output_path)
+                debug_log(f"Successfully saved augmented image for {filename} with style {style}")
+                
+                return output_path, True
+                
+            except Exception as e:
+                debug_log(f"Error during diffusion for {filename} with style {style}: {str(e)}", level="ERROR")
+                import traceback
+                debug_log(f"Traceback: {traceback.format_exc()}", level="ERROR")
+                return None, False
             
         except Exception as e:
             debug_log(f"Error processing {filename} with style {style}: {e}", level="ERROR")
+            import traceback
+            debug_log(f"Traceback: {traceback.format_exc()}", level="ERROR")
             return None, False
             
     def _log_progress(self, step: Any, timestep: Any, latents: Any, pipe_kwargs: Dict[str, Any] = None):
         """Log the progress of the diffusion process"""
         try:
+            # Defensive coding to handle None values
+            if pipe_kwargs is None:
+                pipe_kwargs = {}
+            
             # If any of the arguments is actually the pipeline object, just return
             if any(str(arg).startswith("StableDiffusionControlNetImg2ImgPipeline") for arg in [step, timestep, latents] if arg is not None):
                 return
             
             # Extract filename and style from pipe_kwargs if available
-            pipe_kwargs = pipe_kwargs or {}
             filename = pipe_kwargs.get('filename', 'unknown')
             style = pipe_kwargs.get('style', 'unknown')
             
