@@ -100,6 +100,8 @@ directories = [
     STATIC_SAVE_DIR,
     AUGMENTED_IMAGES_DIR,
     TEMP_DIR,  # Add TEMP_DIR to the directories to ensure it exists
+    os.path.join(IMAGE_DIR, "thumbnails"),  # Add thumbnails directory for images
+    os.path.join(TRANSFORMED_IMAGE_DIR, "thumbnails"),  # Add thumbnails directory for preprocessed images
 ]
 for directory in directories:
     os.makedirs(directory, exist_ok=True)
