@@ -6,14 +6,6 @@ augmentation_styles:
     enabled: true
     negative_prompt: low quality, blurry, distorted, noisy, snow, green vegetation
     prompt: Satellite image in autumn, fall colors, photo-realistic, detailed terrain
-  flooded:
-    controlnet_conditioning_scale:
-    - 0.6
-    - 0.8
-    enabled: false
-    negative_prompt: low quality, blurry, distorted, noisy, dry land
-    prompt: Flooded satellite image, water covering parts of the terrain, photo-realistic,
-      detailed
   snow:
     controlnet_conditioning_scale:
     - 0.6
@@ -40,18 +32,17 @@ controlnets:
     lower_percentile: 5
     upper_percentile: 95
   type: depth
-geojson_filename: xView_train_sample_cropped.geojson
-geojson_path: data/geojson_files/xView_train_sample_cropped.geojson
+geojson_filename: xView_train_sample.geojson
+geojson_path: data/geojson_files/xView_train_sample.geojson
 guidance_scale: 10.0
 images_dir: data/preprocessed_images
 multi_gpu: true
-num_inference_steps: 70
+num_inference_steps: 50
 output_dir: data/augmented_images
 save_control_images: false
 seed: 42
 selected_images:
 - 31_crop_0_0.tif
-- 295_crop_4096_1536.tif
 strength: 0.6
 target_size:
 - 512

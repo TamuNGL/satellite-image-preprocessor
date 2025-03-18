@@ -4,7 +4,18 @@ import torch
 import numpy as np
 import cv2
 from PIL import Image, ImageFilter
-from diffusers import StableDiffusionPipeline, StableDiffusionControlNetImg2ImgPipeline, ControlNetModel
+from diffusers import (
+    StableDiffusionPipeline,
+    StableDiffusionControlNetImg2ImgPipeline,
+    ControlNetModel,
+    FluxPipeline,
+    FluxControlPipeline,
+    FluxTransformer2DModel,
+    StableDiffusionImg2ImgPipeline
+)
+from diffusers.utils import load_image
+from controlnet_aux import CannyDetector
+from image_gen_aux import DepthPreprocessor
 from transformers import pipeline
 import random
 import argparse
@@ -59,16 +70,21 @@ def debug_log(message, level="INFO", progress=None):
 DEFAULT_CONFIG = {
     "seed": 42,
     "base_model_id": "stable-diffusion-v1-5/stable-diffusion-v1-5",
+    "model_type": "stable-diffusion",  # can be 'stable-diffusion' or 'flux'
     "target_size": [512, 512],
     "strength": 0.5,
     "guidance_scale": 7.5,
     "num_inference_steps": 100,
-    "selected_images": [],  # Add selected_images field to default config
-    "multi_gpu": True,      # Enable multi-GPU support by default
+    "max_sequence_length": 256,  # for FLUX models
+    "selected_images": [],
+    "multi_gpu": True,
     "controlnets": [
         {
             "type": "canny",
             "model_path": "lllyasviel/sd-controlnet-canny",
+            "flux_model_path": "black-forest-labs/FLUX.1-Canny-dev-lora",
+            "adapter_name": "canny",
+            "adapter_weight": 0.85,
             "parameters": {
                 "low_threshold": 100,
                 "high_threshold": 200,
@@ -78,6 +94,9 @@ DEFAULT_CONFIG = {
         {
             "type": "depth",
             "model_path": "lllyasviel/sd-controlnet-depth",
+            "flux_model_path": "black-forest-labs/FLUX.1-Depth-dev-lora",
+            "adapter_name": "depth",
+            "adapter_weight": 0.85,
             "parameters": {
                 "lower_percentile": 5,
                 "upper_percentile": 95
@@ -88,7 +107,8 @@ DEFAULT_CONFIG = {
         "snow": {
             "prompt": "Satellite image covered in snow, photo-realistic, detailed terrain",
             "negative_prompt": "low quality, blurry, distorted, noisy",
-            "controlnet_conditioning_scale": [0.6, 0.8]
+            "controlnet_conditioning_scale": [0.6, 0.8],
+            "enabled": True
         },
         "autumn": {
             "prompt": "Satellite image in autumn, fall colors, photo-realistic, detailed terrain",
@@ -153,151 +173,138 @@ class SatelliteAugmenter:
         logger.info("Loading models...")
         dtype = torch.float16 if self.device != "cpu" else torch.float32
         
-        # Determine if we're using SD 2.1
-        using_sd2 = "stable-diffusion-2" in self.config["base_model_id"]
-        if using_sd2:
-            logger.info("Detected Stable Diffusion 2.x - using compatible controlnets")
+        # Determine if we're using FLUX models
+        using_flux = self.config["model_type"].lower() == "flux"
+        
+        # Initialize processors for FLUX controlnets
+        if using_flux:
+            self.canny_processor = CannyDetector()
+            self.depth_processor = DepthPreprocessor.from_pretrained("LiheYoung/depth-anything-large-hf")
         
         # Load ControlNet models based on configuration
         self.controlnets = []
         self.controlnet_types = []
         
         for i, controlnet_config in enumerate(self.config.get("controlnets", [])):
-            model_path = controlnet_config.get("model_path")
+            model_path = controlnet_config.get("model_path" if not using_flux else "flux_model_path")
             controlnet_type = controlnet_config.get("type")
-            
-            # Check if the model path needs to be adjusted for SD 2.1 compatibility
-            if using_sd2 and "lllyasviel/sd-controlnet" in model_path:
-                # Map standard controlnets to SD 2.1 compatible versions
-                sd2_controlnet_map = {
-                    "lllyasviel/sd-controlnet-canny": "thibaud/controlnet-sd21-canny-diffusers",
-                    "lllyasviel/sd-controlnet-depth": "thibaud/controlnet-sd21-depth-diffusers",
-                    "lllyasviel/sd-controlnet-normal": "thibaud/controlnet-sd21-normal-diffusers",
-                    "lllyasviel/sd-controlnet-openpose": "thibaud/controlnet-sd21-openpose-diffusers",
-                    "lllyasviel/sd-controlnet-mlsd": "thibaud/controlnet-sd21-mlsd-diffusers",
-                    "lllyasviel/sd-controlnet-scribble": "thibaud/controlnet-sd21-scribble-diffusers",
-                    "lllyasviel/sd-controlnet-seg": "thibaud/controlnet-sd21-seg-diffusers"
-                }
-                
-                for sd15_path, sd21_path in sd2_controlnet_map.items():
-                    if sd15_path in model_path:
-                        model_path = sd21_path
-                        logger.info(f"Adjusted controlnet {controlnet_type} to SD 2.1 compatible version: {model_path}")
-                        break
             
             if not model_path or not controlnet_type:
                 logger.warning(f"Skipping controlnet with missing configuration: {controlnet_config}")
                 continue
             
             # Determine which device to place this controlnet on
-            if len(self.devices) > 1:
-                # Distribute controlnets across available devices using round-robin
-                target_device = self.devices[i % len(self.devices)]
-                logger.info(f"Loading controlnet {controlnet_type} from {model_path} on {target_device}")
-            else:
-                target_device = self.devices[0]
-                logger.info(f"Loading controlnet {controlnet_type} from {model_path}")
+            target_device = self.devices[i % len(self.devices)] if len(self.devices) > 1 else self.devices[0]
+            logger.info(f"Loading controlnet {controlnet_type} from {model_path} on {target_device}")
             
             try:
-                # First try loading with fast processor
-                controlnet = ControlNetModel.from_pretrained(
-                    model_path,
+                if using_flux:
+                    # For FLUX models, we'll load the LoRA adapters later
+                    self.controlnet_types.append(controlnet_type)
+                    continue
+                else:
+                    # Load standard ControlNet model
+                    controlnet = ControlNetModel.from_pretrained(
+                        model_path,
+                        torch_dtype=dtype,
+                        use_safetensors=True,
+                        safety_checker=None,
+                        low_cpu_mem_usage=True
+                    )
+                    controlnet.to(target_device)
+                    self.controlnets.append(controlnet)
+                    self.controlnet_types.append(controlnet_type)
+            except Exception as e:
+                logger.warning(f"Error loading controlnet: {e}")
+                continue
+        
+        # Load base model
+        main_device = self.devices[0]  # Main model always on first device
+        logger.info(f"Loading base model on {main_device}")
+        
+        try:
+            if using_flux:
+                # Load FLUX model
+                base_pipe = FluxPipeline.from_pretrained(
+                    "black-forest-labs/FLUX.1-schnell",
+                    torch_dtype=torch.bfloat16,
+                    use_safetensors=True,
+                    low_cpu_mem_usage=True
+                )
+                base_pipe.to(main_device)
+                
+                if self.config["multi_gpu"]:
+                    base_pipe.enable_model_cpu_offload()
+                
+                # Create FLUX ControlNet pipeline
+                self.pipe = FluxControlPipeline.from_pretrained(
+                    "black-forest-labs/FLUX.1-dev",
+                    torch_dtype=torch.bfloat16
+                ).to(main_device)
+                
+                # Load LoRA adapters for each controlnet
+                for controlnet_config in self.config.get("controlnets", []):
+                    if controlnet_config.get("enabled", True):
+                        adapter_name = controlnet_config.get("adapter_name")
+                        adapter_weight = controlnet_config.get("adapter_weight", 0.85)
+                        flux_model_path = controlnet_config.get("flux_model_path")
+                        
+                        if adapter_name and flux_model_path:
+                            self.pipe.load_lora_weights(flux_model_path, adapter_name=adapter_name)
+                            self.pipe.set_adapters(adapter_name, adapter_weight)
+                            logger.info(f"Loaded FLUX adapter {adapter_name} with weight {adapter_weight}")
+            else:
+                # Load standard Stable Diffusion model
+                base_pipe = StableDiffusionPipeline.from_pretrained(
+                    self.config["base_model_id"],
                     torch_dtype=dtype,
                     use_safetensors=True,
                     safety_checker=None,
                     low_cpu_mem_usage=True
                 )
-                controlnet.to(target_device)
-            except Exception as e:
-                logger.warning(f"Error loading controlnet with optimized settings: {e}")
-                # Fall back to default loading
-                controlnet = ControlNetModel.from_pretrained(
-                    model_path,
-                    torch_dtype=dtype
+                base_pipe.to(main_device)
+                
+                # Create standard ControlNet pipeline
+                self.pipe = StableDiffusionControlNetImg2ImgPipeline(
+                    vae=base_pipe.vae,
+                    text_encoder=base_pipe.text_encoder,
+                    tokenizer=base_pipe.tokenizer,
+                    unet=base_pipe.unet,
+                    scheduler=base_pipe.scheduler,
+                    safety_checker=base_pipe.safety_checker if hasattr(base_pipe, "safety_checker") else None,
+                    feature_extractor=base_pipe.feature_extractor if hasattr(base_pipe, "feature_extractor") else None,
+                    controlnet=self.controlnets
                 )
-                controlnet.to(target_device)
-            
-            self.controlnets.append(controlnet)
-            self.controlnet_types.append(controlnet_type)
-        
-        if not self.controlnets:
-            logger.warning("No controlnets configured. Using default controlnets.")
-            self.controlnet_types = ["canny", "depth"]
-            
-            # Use SD 2.1 compatible controlnets if needed
-            canny_model = "lllyasviel/sd-controlnet-canny"
-            depth_model = "lllyasviel/sd-controlnet-depth"
-            
-            if using_sd2:
-                canny_model = "thibaud/controlnet-sd21-canny-diffusers"
-                depth_model = "thibaud/controlnet-sd21-depth-diffusers"
-                logger.info("Using SD 2.1 compatible default controlnets")
-            
-            # Load default controlnets with device distribution if multiple devices available
-            if len(self.devices) > 1:
-                canny_device = self.devices[0]
-                depth_device = self.devices[1 % len(self.devices)]
+                self.pipe.to(main_device)
                 
-                canny_controlnet = ControlNetModel.from_pretrained(canny_model, torch_dtype=dtype)
-                canny_controlnet.to(canny_device)
+                # Create standard Img2Img pipeline as fallback option
+                self.pipe_img2img = StableDiffusionImg2ImgPipeline(
+                    vae=base_pipe.vae,
+                    text_encoder=base_pipe.text_encoder,
+                    tokenizer=base_pipe.tokenizer,
+                    unet=base_pipe.unet,
+                    scheduler=base_pipe.scheduler,
+                    safety_checker=base_pipe.safety_checker if hasattr(base_pipe, "safety_checker") else None,
+                    feature_extractor=base_pipe.feature_extractor if hasattr(base_pipe, "feature_extractor") else None,
+                )
+                self.pipe_img2img.to(main_device)
+            
+            # Enable memory optimizations
+            if self.device == "cuda":
+                if hasattr(self.pipe, "enable_xformers_memory_efficient_attention"):
+                    self.pipe.enable_xformers_memory_efficient_attention()
+                    logger.info("Enabled xformers memory efficient attention")
                 
-                depth_controlnet = ControlNetModel.from_pretrained(depth_model, torch_dtype=dtype)
-                depth_controlnet.to(depth_device)
-                
-                self.controlnets = [canny_controlnet, depth_controlnet]
-                logger.info(f"Loaded canny controlnet on {canny_device} and depth controlnet on {depth_device}")
-            else:
-                self.controlnets = [
-                    ControlNetModel.from_pretrained(canny_model, torch_dtype=dtype).to(self.devices[0]),
-                    ControlNetModel.from_pretrained(depth_model, torch_dtype=dtype).to(self.devices[0])
-                ]
-        
-        # Load base model - intentionally not setting use_fast for StableDiffusionPipeline as it's ignored
-        main_device = self.devices[0]  # Main model always on first device
-        logger.info(f"Loading base model on {main_device}")
-        
-        try:
-            # Try loading with optimized settings
-            base_pipe = StableDiffusionPipeline.from_pretrained(
-                self.config["base_model_id"], 
-                torch_dtype=dtype,
-                use_safetensors=True,
-                safety_checker=None,
-                low_cpu_mem_usage=True
-            )
-            base_pipe.to(main_device)
+                # Enable model CPU offloading if multiple GPUs are available
+                if len(self.devices) > 1 and hasattr(self.pipe, "enable_model_cpu_offload"):
+                    self.pipe.enable_model_cpu_offload()
+                    logger.info("Enabled model CPU offloading for multi-GPU setup")
+            
+            logger.info(f"Successfully loaded {'FLUX' if using_flux else 'Stable Diffusion'} pipeline")
+            
         except Exception as e:
-            logger.warning(f"Error loading base model with optimized settings: {e}")
-            # Fall back to default loading
-            base_pipe = StableDiffusionPipeline.from_pretrained(
-                self.config["base_model_id"], 
-                torch_dtype=dtype
-            )
-            base_pipe.to(main_device)
-        
-        # Create pipeline with configured control models
-        self.pipe = StableDiffusionControlNetImg2ImgPipeline(
-            vae=base_pipe.vae,
-            text_encoder=base_pipe.text_encoder,
-            tokenizer=base_pipe.tokenizer,
-            unet=base_pipe.unet,
-            scheduler=base_pipe.scheduler,
-            safety_checker=base_pipe.safety_checker if hasattr(base_pipe, "safety_checker") else None,
-            feature_extractor=base_pipe.feature_extractor if hasattr(base_pipe, "feature_extractor") else None,
-            controlnet=self.controlnets
-        )
-        
-        self.pipe.to(main_device)
-        
-        # Enable memory optimizations
-        if self.device == "cuda" and hasattr(self.pipe, "enable_xformers_memory_efficient_attention"):
-            self.pipe.enable_xformers_memory_efficient_attention()
-            logger.info("Enabled xformers memory efficient attention")
-            
-        # Enable model CPU offloading if multiple GPUs are available
-        if len(self.devices) > 1 and hasattr(self.pipe, "enable_model_cpu_offload"):
-            self.pipe.enable_model_cpu_offload()
-            logger.info("Enabled model CPU offloading for multi-GPU setup")
+            logger.error(f"Error loading models: {e}")
+            raise
         
         # Load depth estimator if a depth controlnet is configured
         if "depth" in self.controlnet_types:
@@ -451,123 +458,172 @@ class SatelliteAugmenter:
             original_image = original_image.resize(target_size)
             debug_log(f"Image loaded and resized to {target_size} in {time.time() - load_start:.2f}s")
             
-            # Generate control images based on configured controlnet types
-            active_controlnets = [cn_type for cn_type in self.controlnet_types]
-            debug_log(f"Generating control images for {len(active_controlnets)} ControlNets")
-            control_images = []
-            for i, controlnet_type in enumerate(self.controlnet_types):
-                debug_log(f"Generating {controlnet_type} control image ({i+1}/{len(self.controlnet_types)})")
-                control_start = time.time()
-                control_image = self.generate_control_image(original_image, controlnet_type)
-                
-                # Skip this controlnet if control image generation failed
-                if control_image is None:
-                    debug_log(f"Failed to generate control image for {controlnet_type}, skipping this controlnet", level="WARNING")
-                    continue
+            # Check if we're using FLUX models
+            using_flux = self.config.get("model_type", "").lower() == "flux"
+            
+            if using_flux:
+                # For FLUX models, we prepare control images differently
+                control_images = []
+                for controlnet_type in self.controlnet_types:
+                    debug_log(f"Generating {controlnet_type} control image for FLUX")
+                    control_start = time.time()
                     
-                control_images.append(control_image)
-                debug_log(f"Generated {controlnet_type} control image in {time.time() - control_start:.2f}s")
+                    if controlnet_type == "canny":
+                        control_image = self.canny_processor(
+                            original_image,
+                            low_threshold=50,
+                            high_threshold=200,
+                            detect_resolution=1024,
+                            image_resolution=1024
+                        )
+                    elif controlnet_type == "depth":
+                        control_image = self.depth_processor(original_image)[0].convert("RGB")
+                    else:
+                        debug_log(f"Unsupported FLUX controlnet type: {controlnet_type}", level="WARNING")
+                        continue
+                    
+                    control_images.append(control_image)
+                    debug_log(f"Generated {controlnet_type} control image in {time.time() - control_start:.2f}s")
+                    
+                    # Save control images if configured
+                    if self.config["save_control_images"]:
+                        control_dir = os.path.join(self.config["output_dir"], "control_images")
+                        os.makedirs(control_dir, exist_ok=True)
+                        control_image.save(os.path.join(control_dir, f"{controlnet_type}_{filename}"))
+                        debug_log(f"Saved {controlnet_type} control image")
                 
-                # Save control images if configured
-                if self.config["save_control_images"]:
-                    control_dir = os.path.join(self.config["output_dir"], "control_images")
-                    control_image.save(os.path.join(control_dir, f"{controlnet_type}_{filename}"))
-                    debug_log(f"Saved {controlnet_type} control image")
-            
-            # Skip if no control images were generated
-            if not control_images:
-                debug_log(f"No control images could be generated for {filename}, skipping diffusion", level="WARNING")
-                return None, False
-            
-            # Get conditioning scale - ensure it matches the number of controlnets
-            conditioning_scale = style_config.get("controlnet_conditioning_scale", [0.6] * len(control_images))
-            if len(conditioning_scale) != len(control_images):
-                debug_log(f"Conditioning scale length {len(conditioning_scale)} doesn't match controlnet count {len(control_images)}. Adjusting...", level="WARNING")
-                if len(conditioning_scale) > len(control_images):
-                    conditioning_scale = conditioning_scale[:len(control_images)]
-                else:
-                    # Extend with default values if too short
-                    conditioning_scale.extend([0.6] * (len(control_images) - len(conditioning_scale)))
-            
-            # Generate augmented image
-            debug_log(f"Running diffusion with prompt: '{style_config['prompt']}'")
-            debug_log(f"Strength: {self.config['strength']}, Guidance scale: {self.config['guidance_scale']}, Steps: {self.config['num_inference_steps']}")
-            
-            # Run diffusion with minimal parameters and NO callbacks
-            diffusion_start = time.time()
-            
-            try:
-                # Manually log progress since we're not using callbacks
-                debug_log(f"Diffusion starting for {filename} with style {style}: 0%", progress=0)
+                # Run FLUX diffusion
+                debug_log(f"Running FLUX diffusion with prompt: '{style_config['prompt']}'")
                 
-                # Create a properly structured callback that works with controlnet pipeline
-                def simple_progress_callback(pipe, step_index, timestep, callback_kwargs):
-                    try:
-                        # Note: pipe is the pipeline object, step_index is the actual step number
-                        total_steps = self.config["num_inference_steps"]
-                        # Calculate percentage
-                        percentage = (step_index / total_steps) * 100
-                        
-                        # Log at reasonable intervals
-                        if step_index == 0 or step_index == total_steps - 1 or step_index % max(1, total_steps // 10) == 0:
-                            debug_log(f"Diffusion progress - Image: {filename}, Style: {style} [{percentage:.1f}%]", progress=percentage)
-                        
-                        # IMPORTANT: Return callback_kwargs unchanged to avoid errors
-                        return callback_kwargs
-                    except Exception as e:
-                        # Just log the error but don't interrupt the process
-                        debug_log(f"Error in progress callback: {str(e)}", level="ERROR")
-                        # Return original kwargs to avoid breaking the pipeline
-                        return callback_kwargs
-                
-                # Most minimal possible call to avoid errors
-                pipe_kwargs = {
-                    "prompt": style_config["prompt"],
-                    "negative_prompt": style_config.get("negative_prompt", ""),
-                    "image": original_image,
-                    "control_image": control_images,
-                    "num_inference_steps": self.config["num_inference_steps"],
-                    "strength": self.config["strength"],
-                    "guidance_scale": self.config["guidance_scale"],
-                    "controlnet_conditioning_scale": conditioning_scale,
-                    "callback_on_step_end": simple_progress_callback  # Add back callback
-                }
-                
-                # NO callbacks to avoid the error
-                result = self.pipe(**pipe_kwargs)
-                
-                # Update progress to 100% after completion
-                debug_log(f"Diffusion completed for {filename} with style {style}: 100%", progress=100)
-                
-                if not hasattr(result, 'images') or len(result.images) == 0:
-                    debug_log(f"No images generated by diffusion", level="ERROR")
+                try:
+                    # Set up generator for reproducibility
+                    generator = torch.Generator("cpu").manual_seed(self.config["seed"])
+                    
+                    # Check if we have any control images - if not, proceed without control
+                    if not control_images:
+                        debug_log(f"No valid control images could be generated for {filename} using FLUX without controlnet", level="WARNING")
+                        control_image_arg = None
+                    else:
+                        control_image_arg = control_images[0]  # FLUX only supports one control image at a time
+                    
+                    # Run the FLUX pipeline
+                    result = self.pipe(
+                        prompt=style_config["prompt"],
+                        negative_prompt=style_config.get("negative_prompt", ""),
+                        control_image=control_image_arg,
+                        height=target_size[1],
+                        width=target_size[0],
+                        num_inference_steps=self.config["num_inference_steps"],
+                        guidance_scale=self.config["guidance_scale"],
+                        max_sequence_length=self.config.get("max_sequence_length", 256),
+                        generator=generator,
+                        callback_on_step_end=lambda pipe, step_index, timestep, callback_kwargs: self._log_progress(
+                            step_index,
+                            timestep,
+                            None,
+                            {"filename": filename, "style": style}
+                        )
+                    ).images[0]
+                    
+                except Exception as e:
+                    debug_log(f"Error during FLUX diffusion: {e}", level="ERROR")
                     return None, False
                 
-                augmented = result.images[0]
-                diffusion_time = time.time() - diffusion_start
+            else:
+                # Generate control images for standard Stable Diffusion
+                control_images = []
+                for controlnet_type in self.controlnet_types:
+                    debug_log(f"Generating {controlnet_type} control image")
+                    control_start = time.time()
+                    control_image = self.generate_control_image(original_image, controlnet_type)
+                    
+                    if control_image is None:
+                        debug_log(f"Failed to generate control image for {controlnet_type}, skipping this controlnet", level="WARNING")
+                        continue
+                        
+                    control_images.append(control_image)
+                    debug_log(f"Generated {controlnet_type} control image in {time.time() - control_start:.2f}s")
+                    
+                    # Save control images if configured
+                    if self.config["save_control_images"]:
+                        control_dir = os.path.join(self.config["output_dir"], "control_images")
+                        os.makedirs(control_dir, exist_ok=True)
+                        control_image.save(os.path.join(control_dir, f"{controlnet_type}_{filename}"))
+                        debug_log(f"Saved {controlnet_type} control image")
                 
-                # Log information after completion
-                debug_log(f"Diffusion completed in {diffusion_time:.2f}s ({self.config['num_inference_steps']} steps)")
+                # Run standard Stable Diffusion
+                debug_log(f"Running diffusion with prompt: '{style_config['prompt']}'")
                 
-                # Save augmented image
-                debug_log(f"Saving augmented image to {output_path}")
-                augmented.save(output_path)
-                debug_log(f"Successfully saved augmented image for {filename} with style {style}")
-                
-                return output_path, True
-                
-            except Exception as e:
-                debug_log(f"Error during diffusion for {filename} with style {style}: {str(e)}", level="ERROR")
-                import traceback
-                debug_log(f"Traceback: {traceback.format_exc()}", level="ERROR")
-                return None, False
+                try:
+                    # Check if we have any control images - if not, we can proceed with non-controlled diffusion
+                    # instead of failing with an error
+                    if not control_images:
+                        debug_log(f"No valid control images could be generated for {filename}, falling back to regular diffusion", level="WARNING")
+                        
+                        # Execute standard StableDiffusionImg2ImgPipeline without controlnet
+                        result = self.pipe_img2img(
+                            prompt=style_config["prompt"],
+                            negative_prompt=style_config.get("negative_prompt", ""),
+                            image=original_image,
+                            num_inference_steps=self.config["num_inference_steps"],
+                            strength=self.config["strength"],
+                            guidance_scale=self.config["guidance_scale"],
+                            callback_on_step_end=lambda pipe, step_index, timestep, callback_kwargs: self._log_progress(
+                                step_index,
+                                timestep,
+                                None,
+                                {"filename": filename, "style": style}
+                            )
+                        ).images[0]
+                    else:
+                        # Get conditioning scale
+                        conditioning_scale = style_config.get("controlnet_conditioning_scale", [0.6] * len(control_images))
+                        if len(conditioning_scale) != len(control_images):
+                            debug_log(f"Mismatch between conditioning_scale length ({len(conditioning_scale)}) and control_images length ({len(control_images)})", level="WARNING")
+                            # Adjust conditioning_scale to match control_images length
+                            if len(conditioning_scale) > len(control_images):
+                                conditioning_scale = conditioning_scale[:len(control_images)]
+                            else:
+                                conditioning_scale.extend([0.6] * (len(control_images) - len(conditioning_scale)))
+                            debug_log(f"Adjusted conditioning_scale to length {len(conditioning_scale)}")
+                        
+                        # Execute ControlNet diffusion
+                        result = self.pipe(
+                            prompt=style_config["prompt"],
+                            negative_prompt=style_config.get("negative_prompt", ""),
+                            image=original_image,
+                            control_image=control_images,
+                            num_inference_steps=self.config["num_inference_steps"],
+                            strength=self.config["strength"],
+                            guidance_scale=self.config["guidance_scale"],
+                            controlnet_conditioning_scale=conditioning_scale,
+                            callback_on_step_end=lambda pipe, step_index, timestep, callback_kwargs: self._log_progress(
+                                step_index,
+                                timestep,
+                                None,
+                                {"filename": filename, "style": style}
+                            )
+                        ).images[0]
+                        
+                except Exception as e:
+                    debug_log(f"Error during standard diffusion: {e}", level="ERROR")
+                    import traceback
+                    debug_log(f"Traceback: {traceback.format_exc()}", level="ERROR")
+                    return None, False
+            
+            # Save the result
+            os.makedirs(os.path.dirname(output_path), exist_ok=True)
+            result.save(output_path)
+            debug_log(f"Successfully saved augmented image for {filename} with style {style}")
+            
+            return output_path, True
             
         except Exception as e:
             debug_log(f"Error processing {filename} with style {style}: {e}", level="ERROR")
             import traceback
             debug_log(f"Traceback: {traceback.format_exc()}", level="ERROR")
             return None, False
-            
+    
     def _log_progress(self, step: Any, timestep: Any, latents: Any, pipe_kwargs: Dict[str, Any] = None):
         """Log the progress of the diffusion process"""
         try:
@@ -621,9 +677,15 @@ class SatelliteAugmenter:
             # Force a final progress update to ensure we reach 100%
             if step_num == total_steps - 1:
                 debug_log(f"Diffusion completed - Image: {filename}, Style: {style} [100.0%]", progress=100.0)
+                
+            # Return an empty dict to ensure callback_outputs is never None
+            return {}
+            
         except Exception as e:
             # Log any errors but don't crash the callback
             debug_log(f"Error in progress logging: {e}", level="ERROR")
+            # Return an empty dict to ensure callback_outputs is never None
+            return {}
     
     def update_geojson(self, geojson_data: Dict[str, Any], augmented_images: Dict[str, List[str]]):
         """Update GeoJSON with augmentation information"""

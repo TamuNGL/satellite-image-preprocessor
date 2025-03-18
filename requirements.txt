@@ -7,13 +7,16 @@ pillow>=8.0.0
 torch>=1.9.0
 torchvision>=0.10.0
 transformers>=4.18.0
-diffusers>=0.11.0
+diffusers>=0.22.0
 accelerate>=0.1.0
 
 # Computer vision
 opencv-python>=4.5.0
 rasterio>=1.2.0
 geopandas>=0.10.0
+peft
+controlnet-aux
+mediapipe
 
 # Web framework
 fastapi[standard]>=0.78.0
