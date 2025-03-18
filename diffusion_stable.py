@@ -153,6 +153,11 @@ class SatelliteAugmenter:
         logger.info("Loading models...")
         dtype = torch.float16 if self.device != "cpu" else torch.float32
         
+        # Determine if we're using SD 2.1
+        using_sd2 = "stable-diffusion-2" in self.config["base_model_id"]
+        if using_sd2:
+            logger.info("Detected Stable Diffusion 2.x - using compatible controlnets")
+        
         # Load ControlNet models based on configuration
         self.controlnets = []
         self.controlnet_types = []
@@ -160,6 +165,25 @@ class SatelliteAugmenter:
         for i, controlnet_config in enumerate(self.config.get("controlnets", [])):
             model_path = controlnet_config.get("model_path")
             controlnet_type = controlnet_config.get("type")
+            
+            # Check if the model path needs to be adjusted for SD 2.1 compatibility
+            if using_sd2 and "lllyasviel/sd-controlnet" in model_path:
+                # Map standard controlnets to SD 2.1 compatible versions
+                sd2_controlnet_map = {
+                    "lllyasviel/sd-controlnet-canny": "thibaud/controlnet-sd21-canny-diffusers",
+                    "lllyasviel/sd-controlnet-depth": "thibaud/controlnet-sd21-depth-diffusers",
+                    "lllyasviel/sd-controlnet-normal": "thibaud/controlnet-sd21-normal-diffusers",
+                    "lllyasviel/sd-controlnet-openpose": "thibaud/controlnet-sd21-openpose-diffusers",
+                    "lllyasviel/sd-controlnet-mlsd": "thibaud/controlnet-sd21-mlsd-diffusers",
+                    "lllyasviel/sd-controlnet-scribble": "thibaud/controlnet-sd21-scribble-diffusers",
+                    "lllyasviel/sd-controlnet-seg": "thibaud/controlnet-sd21-seg-diffusers"
+                }
+                
+                for sd15_path, sd21_path in sd2_controlnet_map.items():
+                    if sd15_path in model_path:
+                        model_path = sd21_path
+                        logger.info(f"Adjusted controlnet {controlnet_type} to SD 2.1 compatible version: {model_path}")
+                        break
             
             if not model_path or not controlnet_type:
                 logger.warning(f"Skipping controlnet with missing configuration: {controlnet_config}")
@@ -200,23 +224,32 @@ class SatelliteAugmenter:
             logger.warning("No controlnets configured. Using default controlnets.")
             self.controlnet_types = ["canny", "depth"]
             
+            # Use SD 2.1 compatible controlnets if needed
+            canny_model = "lllyasviel/sd-controlnet-canny"
+            depth_model = "lllyasviel/sd-controlnet-depth"
+            
+            if using_sd2:
+                canny_model = "thibaud/controlnet-sd21-canny-diffusers"
+                depth_model = "thibaud/controlnet-sd21-depth-diffusers"
+                logger.info("Using SD 2.1 compatible default controlnets")
+            
             # Load default controlnets with device distribution if multiple devices available
             if len(self.devices) > 1:
                 canny_device = self.devices[0]
                 depth_device = self.devices[1 % len(self.devices)]
                 
-                canny_controlnet = ControlNetModel.from_pretrained("lllyasviel/sd-controlnet-canny", torch_dtype=dtype)
+                canny_controlnet = ControlNetModel.from_pretrained(canny_model, torch_dtype=dtype)
                 canny_controlnet.to(canny_device)
                 
-                depth_controlnet = ControlNetModel.from_pretrained("lllyasviel/sd-controlnet-depth", torch_dtype=dtype)
+                depth_controlnet = ControlNetModel.from_pretrained(depth_model, torch_dtype=dtype)
                 depth_controlnet.to(depth_device)
                 
                 self.controlnets = [canny_controlnet, depth_controlnet]
                 logger.info(f"Loaded canny controlnet on {canny_device} and depth controlnet on {depth_device}")
             else:
                 self.controlnets = [
-                    ControlNetModel.from_pretrained("lllyasviel/sd-controlnet-canny", torch_dtype=dtype).to(self.devices[0]),
-                    ControlNetModel.from_pretrained("lllyasviel/sd-controlnet-depth", torch_dtype=dtype).to(self.devices[0])
+                    ControlNetModel.from_pretrained(canny_model, torch_dtype=dtype).to(self.devices[0]),
+                    ControlNetModel.from_pretrained(depth_model, torch_dtype=dtype).to(self.devices[0])
                 ]
         
         # Load base model - intentionally not setting use_fast for StableDiffusionPipeline as it's ignored
