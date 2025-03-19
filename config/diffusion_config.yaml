@@ -31,8 +31,8 @@ controlnets:
     lower_percentile: 5
     upper_percentile: 95
   type: depth
-geojson_filename: xView_train_sample_cropped.geojson
-geojson_path: data/geojson_files/xView_train_sample_cropped.geojson
+geojson_filename: xView_train_sample.geojson
+geojson_path: data/geojson_files/xView_train_sample.geojson
 guidance_scale: 10.0
 images_dir: data/preprocessed_images
 max_sequence_length: 256
@@ -43,7 +43,7 @@ output_dir: data/augmented_images
 save_control_images: true
 seed: 42
 selected_images:
-- 31_crop_0_0.tif
+- 295_crop_4608_0.tif
 strength: 0.6
 target_size:
 - 512

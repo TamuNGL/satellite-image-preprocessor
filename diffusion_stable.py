@@ -209,6 +209,22 @@ class SatelliteAugmenter:
                         self.config["controlnets"][i]["adapter_weight"] = flux_adapter_defaults[controlnet["type"]]["adapter_weight"]
                         logger.info(f"Set default adapter_weight {flux_adapter_defaults[controlnet['type']]['adapter_weight']} for {controlnet['type']} controlnet")
         
+        # Set up multi-GPU device mapping if available
+        device_map = None
+        if self.config["multi_gpu"] and len(self.devices) > 1:
+            # Set device map to "auto" (better than "balanced" in more recent versions)
+            device_map = "auto"
+            logger.info(f"Using device_map='{device_map}' for multi-GPU model distribution")
+            # Disable model CPU offloading when using device_map
+            self.use_cpu_offload = False
+            logger.info("CPU offloading is disabled when using device map for multi-GPU setup")
+        else:
+            # If only one GPU, use that device directly and enable CPU offloading if needed
+            device_map = None
+            self.use_cpu_offload = self.config["multi_gpu"]  # Only use CPU offload if multi_gpu flag is set
+            logger.info(f"Using single device: {self.devices[0]}")
+            logger.info(f"CPU offloading is {'enabled' if self.use_cpu_offload else 'disabled'}")
+        
         # Initialize processors for FLUX controlnets early
         if using_flux:
             try:
@@ -254,14 +270,24 @@ class SatelliteAugmenter:
                 
                 try:
                     # Load standard ControlNet model
-                    controlnet = ControlNetModel.from_pretrained(
-                        model_path,
-                        torch_dtype=dtype,
-                        use_safetensors=True,
-                        safety_checker=None,
-                        low_cpu_mem_usage=True
-                    )
-                    controlnet.to(target_device)
+                    controlnet_kwargs = {
+                        "torch_dtype": dtype,
+                        "use_safetensors": True,
+                        "safety_checker": None,
+                        "low_cpu_mem_usage": True
+                    }
+                    
+                    # For multi-GPU setups, attempt to apply device map to controlnet as well if possible
+                    if device_map and hasattr(ControlNetModel, "from_pretrained") and "device_map" in ControlNetModel.from_pretrained.__code__.co_varnames:
+                        logger.info(f"Loading controlnet with device_map={device_map}")
+                        controlnet_kwargs["device_map"] = device_map
+                        controlnet = ControlNetModel.from_pretrained(model_path, **controlnet_kwargs)
+                    else:
+                        # Fall back to manual device placement
+                        controlnet = ControlNetModel.from_pretrained(model_path, **controlnet_kwargs)
+                        controlnet.to(target_device)
+                        logger.info(f"Manually placed controlnet on {target_device}")
+                    
                     self.controlnets.append(controlnet)
                     self.controlnet_types.append(controlnet_type)
                 except Exception as e:
@@ -274,26 +300,37 @@ class SatelliteAugmenter:
         
         try:
             if using_flux:
-                # Set up device map for multi-GPU support
-                device_map = "balanced" if self.config["multi_gpu"] and len(self.devices) > 1 else None
-                logger.info(f"Using device_map={device_map} for FLUX model loading")
-                
                 # Load FLUX model with proper device mapping
+                logger.info(f"Loading FLUX model with device_map={device_map}")
                 base_pipe = FluxPipeline.from_pretrained(
                     "black-forest-labs/FLUX.1-schnell",
                     torch_dtype=torch.bfloat16,
                     use_safetensors=True,
                     low_cpu_mem_usage=True,
-                    device_map=device_map  # This will distribute the model across GPUs
+                    device_map=device_map  # This will distribute the model across GPUs if set
                 )
                 
-                # Don't move to device, as device_map already handles placement
                 # Create FLUX ControlNet pipeline with the same device mapping
+                logger.info(f"Creating FLUX ControlNet pipeline with device_map={device_map}")
                 self.pipe = FluxControlPipeline.from_pretrained(
                     base_pipe.name_or_path,  # Use the same model path for consistency
                     torch_dtype=torch.bfloat16,
                     device_map=device_map  # Use the same device mapping
                 )
+                
+                # Log model device allocation if using multi-GPU
+                if device_map:
+                    try:
+                        # Check if model has a hf_device_map attribute
+                        if hasattr(self.pipe, 'hf_device_map'):
+                            devices_used = set(self.pipe.hf_device_map.values())
+                            logger.info(f"Model distributed across devices: {devices_used}")
+                            # Check if meta device is being used (CPU offloading)
+                            if 'meta' in devices_used:
+                                logger.warning("Some parameters are on 'meta' device (CPU offloaded) despite multi-GPU setup")
+                                logger.warning("This might indicate insufficient GPU memory or suboptimal distribution")
+                    except Exception as e:
+                        logger.warning(f"Error checking device allocation: {e}")
                 
                 # Create a standard FLUX pipeline as fallback if controlnet fails
                 self.pipe_img2img = base_pipe
@@ -423,10 +460,13 @@ class SatelliteAugmenter:
                     self.pipe.enable_xformers_memory_efficient_attention()
                     logger.info("Enabled xformers memory efficient attention")
                 
-                # Enable model CPU offloading if multiple GPUs are available
-                if len(self.devices) > 1 and hasattr(self.pipe, "enable_model_cpu_offload") and device_map != "balanced":
+                # Only enable CPU offloading if we're not using device_map
+                if not device_map and self.use_cpu_offload and hasattr(self.pipe, "enable_model_cpu_offload"):
+                    logger.info("Enabling CPU offloading for memory optimization")
                     self.pipe.enable_model_cpu_offload()
-                    logger.info("Enabled model CPU offloading for multi-GPU setup")
+                    if hasattr(self.pipe_img2img, "enable_model_cpu_offload"):
+                        self.pipe_img2img.enable_model_cpu_offload()
+                    logger.info("Enabled model CPU offloading")
             
             logger.info(f"Successfully loaded {'FLUX' if using_flux else 'Stable Diffusion'} pipeline")
             
@@ -990,7 +1030,6 @@ class SatelliteAugmenter:
         image_files = []
         for ext in [".png", ".jpg", ".tif", ".jpeg"]:
             image_files.extend(list(Path(images_dir).glob(f"*{ext}")))
-            image_files.extend(list(Path(images_dir).glob(f"*{ext.upper()}")))
         
         # Filter by selected images if specified
         selected_images = self.config.get("selected_images", [])
