@@ -17,6 +17,7 @@ geopandas>=0.10.0
 peft
 controlnet-aux
 mediapipe
+git+https://github.com/asomoza/image_gen_aux.git
 
 # Web framework
 fastapi[standard]>=0.78.0
