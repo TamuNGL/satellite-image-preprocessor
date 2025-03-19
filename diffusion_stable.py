@@ -241,23 +241,26 @@ class SatelliteAugmenter:
         
         try:
             if using_flux:
-                # Load FLUX model
+                # Set up device map for multi-GPU support
+                device_map = "auto" if self.config["multi_gpu"] and len(self.devices) > 1 else main_device
+                logger.info(f"Using device_map={device_map} for FLUX model loading")
+                
+                # Load FLUX model with proper device mapping
                 base_pipe = FluxPipeline.from_pretrained(
                     "black-forest-labs/FLUX.1-schnell",
                     torch_dtype=torch.bfloat16,
                     use_safetensors=True,
-                    low_cpu_mem_usage=True
+                    low_cpu_mem_usage=True,
+                    device_map=device_map  # This will distribute the model across GPUs
                 )
-                base_pipe.to(main_device)
                 
-                if self.config["multi_gpu"]:
-                    base_pipe.enable_model_cpu_offload()
-                
-                # Create FLUX ControlNet pipeline
+                # Don't move to device, as device_map already handles placement
+                # Create FLUX ControlNet pipeline with the same device mapping
                 self.pipe = FluxControlPipeline.from_pretrained(
                     base_pipe.name_or_path,  # Use the same model path for consistency
-                    torch_dtype=torch.bfloat16
-                ).to(main_device)
+                    torch_dtype=torch.bfloat16,
+                    device_map=device_map  # Use the same device mapping
+                )
                 
                 # Create a standard FLUX pipeline as fallback if controlnet fails
                 self.pipe_img2img = base_pipe
@@ -272,10 +275,17 @@ class SatelliteAugmenter:
                         
                         if adapter_name and flux_model_path and flux_model_path.strip():
                             try:
-                                self.pipe.load_lora_weights(flux_model_path, adapter_name=adapter_name)
+                                logger.info(f"Loading FLUX adapter {adapter_name} from {flux_model_path}")
+                                # Use additional parameters to help with memory management
+                                self.pipe.load_lora_weights(
+                                    flux_model_path, 
+                                    adapter_name=adapter_name,
+                                    use_safetensors=True,
+                                    low_cpu_mem_usage=True
+                                )
                                 self.pipe.set_adapters(adapter_name, adapter_weight)
                                 adapters_loaded = True
-                                logger.info(f"Loaded FLUX adapter {adapter_name} with weight {adapter_weight}")
+                                logger.info(f"Successfully loaded FLUX adapter {adapter_name} with weight {adapter_weight}")
                             except Exception as e:
                                 logger.warning(f"Failed to load FLUX adapter {adapter_name}: {e}")
                         else:
@@ -544,6 +554,9 @@ class SatelliteAugmenter:
                     # Set up generator for reproducibility
                     generator = torch.Generator("cpu").manual_seed(self.config["seed"])
                     
+                    # Memory optimization for FLUX inference
+                    torch.cuda.empty_cache()  # Clear GPU cache before running inference
+                    
                     # Check if we have any control images - if not, proceed without control
                     if not control_images:
                         debug_log(f"No valid control images could be generated for {filename} using FLUX without controlnet", level="WARNING")
@@ -572,23 +585,24 @@ class SatelliteAugmenter:
                         
                         try:
                             # Run the FLUX controlnet pipeline
-                            result = self.pipe(
-                                prompt=style_config["prompt"],
-                                negative_prompt=style_config.get("negative_prompt", ""),
-                                control_image=control_image_arg,
-                                height=target_size[1],
-                                width=target_size[0],
-                                num_inference_steps=self.config["num_inference_steps"],
-                                guidance_scale=self.config["guidance_scale"],
-                                max_sequence_length=self.config.get("max_sequence_length", 256),
-                                generator=generator,
-                                callback_on_step_end=lambda pipe, step_index, timestep, callback_kwargs: self._log_progress(
-                                    step_index,
-                                    timestep,
-                                    None,
-                                    {"filename": filename, "style": style}
-                                )
-                            ).images[0]
+                            with torch.inference_mode():  # Use inference mode to save memory
+                                result = self.pipe(
+                                    prompt=style_config["prompt"],
+                                    negative_prompt=style_config.get("negative_prompt", ""),
+                                    control_image=control_image_arg,
+                                    height=target_size[1],
+                                    width=target_size[0],
+                                    num_inference_steps=self.config["num_inference_steps"],
+                                    guidance_scale=self.config["guidance_scale"],
+                                    max_sequence_length=self.config.get("max_sequence_length", 256),
+                                    generator=generator,
+                                    callback_on_step_end=lambda pipe, step_index, timestep, callback_kwargs: self._log_progress(
+                                        step_index,
+                                        timestep,
+                                        None,
+                                        {"filename": filename, "style": style}
+                                    )
+                                ).images[0]
                         except Exception as control_error:
                             debug_log(f"Error with FLUX controlnet pipeline: {control_error}", level="WARNING")
                             debug_log(f"Falling back to base FLUX model without control", level="WARNING")
