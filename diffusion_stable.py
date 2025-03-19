@@ -82,7 +82,7 @@ DEFAULT_CONFIG = {
         {
             "type": "canny",
             "model_path": "lllyasviel/sd-controlnet-canny",
-            "flux_model_path": "black-forest-labs/FLUX.1-Canny-dev-lora",
+            "flux_model_path": "black-forest-labs/FLUX.1-Canny-dev",
             "adapter_name": "canny",
             "adapter_weight": 0.85,
             "parameters": {
@@ -94,9 +94,6 @@ DEFAULT_CONFIG = {
         {
             "type": "depth",
             "model_path": "lllyasviel/sd-controlnet-depth",
-            "flux_model_path": "black-forest-labs/FLUX.1-Depth-dev-lora",
-            "adapter_name": "depth",
-            "adapter_weight": 0.85,
             "parameters": {
                 "lower_percentile": 5,
                 "upper_percentile": 95
@@ -182,15 +179,10 @@ class SatelliteAugmenter:
             flux_adapter_defaults = {
                 "canny": {
                     "adapter_name": "canny",
-                    "flux_model_path": "black-forest-labs/FLUX.1-Canny-dev-lora",
-                    "adapter_weight": 0.85
-                },
-                "depth": {
-                    "adapter_name": "depth",
-                    "flux_model_path": "black-forest-labs/FLUX.1-Depth-dev-lora",
+                    "flux_model_path": "black-forest-labs/FLUX.1-Canny-dev",
                     "adapter_weight": 0.85
                 }
-                # Add more controlnet types as they become available
+                # Only using Canny for FLUX models
             }
             
             # Update controlnets with missing adapter settings
@@ -214,13 +206,12 @@ class SatelliteAugmenter:
             try:
                 logger.info("Initializing FLUX processors...")
                 self.canny_processor = CannyDetector()
-                self.depth_processor = DepthPreprocessor.from_pretrained("LiheYoung/depth-anything-large-hf")
+                # No need for depth processor with FLUX
                 logger.info("Successfully initialized FLUX processors")
             except Exception as e:
                 logger.warning(f"Error initializing FLUX processors: {e}")
                 logger.warning("Will continue without control image support")
                 self.canny_processor = None
-                self.depth_processor = None
         
         # Load ControlNet models based on configuration
         self.controlnets = []
@@ -233,9 +224,8 @@ class SatelliteAugmenter:
             controlnet_type = controlnet_config.get("type")
             
             if using_flux:
-                # For FLUX models, we need the controlnet type
-                if not controlnet_type:
-                    logger.warning(f"Skipping FLUX controlnet with missing type: {controlnet_config}")
+                # For FLUX models, we only use canny
+                if not controlnet_type or controlnet_type != "canny":
                     continue
                     
                 # Add the controlnet type and continue - we'll load adapters later
@@ -278,109 +268,25 @@ class SatelliteAugmenter:
                 device_map = "balanced" if self.config["multi_gpu"] and len(self.devices) > 1 else None
                 logger.info(f"Using device_map={device_map} for FLUX model loading")
                 
-                # Load FLUX model with proper device mapping
-                base_pipe = FluxPipeline.from_pretrained(
-                    "black-forest-labs/FLUX.1-schnell",
+                # Load FLUX model with proper device mapping - use the Canny model directly
+                logger.info("Loading FLUX.1-Canny-dev model")
+                self.pipe = FluxControlPipeline.from_pretrained(
+                    "black-forest-labs/FLUX.1-Canny-dev",
                     torch_dtype=torch.bfloat16,
                     use_safetensors=True,
                     low_cpu_mem_usage=True,
                     device_map=device_map  # This will distribute the model across GPUs
                 )
                 
-                # Don't move to device, as device_map already handles placement
-                # Create FLUX ControlNet pipeline with the same device mapping
-                self.pipe = FluxControlPipeline.from_pretrained(
-                    base_pipe.name_or_path,  # Use the same model path for consistency
-                    torch_dtype=torch.bfloat16,
-                    device_map=device_map  # Use the same device mapping
-                )
-                
                 # Create a standard FLUX pipeline as fallback if controlnet fails
-                self.pipe_img2img = base_pipe
+                self.pipe_img2img = self.pipe
                 
-                # Collect all adapter information first
-                enabled_adapters = []
-                for controlnet_config in self.config.get("controlnets", []):
-                    if controlnet_config.get("enabled", True):
-                        adapter_name = controlnet_config.get("adapter_name")
-                        adapter_weight = controlnet_config.get("adapter_weight", 0.85)
-                        flux_model_path = controlnet_config.get("flux_model_path")
-                        
-                        if adapter_name and flux_model_path and flux_model_path.strip():
-                            enabled_adapters.append({
-                                "name": adapter_name,
-                                "weight": adapter_weight,
-                                "path": flux_model_path
-                            })
-                
-                # Load LoRA adapters - first clear any existing adapters
-                adapters_loaded = False
-                if enabled_adapters:
-                    try:
-                        # Disable any existing adapters first
-                        if hasattr(self.pipe, "disable_adapters"):
-                            self.pipe.disable_adapters()
-                            logger.info("Disabled existing adapters before loading new ones")
-                        
-                        # Reset any existing adapter settings as fallback
-                        if hasattr(self.pipe, "_active_adapters"):
-                            self.pipe._active_adapters = {}
-                            logger.info("Reset active adapters dictionary")
-                            
-                        # Load each adapter
-                        for adapter in enabled_adapters:
-                            try:
-                                logger.info(f"Loading FLUX adapter {adapter['name']} from {adapter['path']}")
-                                # Use additional parameters to help with memory management
-                                self.pipe.load_lora_weights(
-                                    adapter['path'], 
-                                    adapter_name=adapter['name'],
-                                    use_safetensors=True,
-                                    low_cpu_mem_usage=True
-                                )
-                                adapters_loaded = True
-                                logger.info(f"Successfully loaded FLUX adapter {adapter['name']} with weight {adapter['weight']}")
-                            except Exception as e:
-                                logger.warning(f"Failed to load FLUX adapter {adapter['name']}: {e}")
-                                
-                        # Set adapter weights after loading all adapters
-                        if adapters_loaded:
-                            # Create a dictionary of adapter names to weights
-                            adapter_weights = {adapter["name"]: adapter["weight"] for adapter in enabled_adapters}
-                            try:
-                                # Set all adapters with their respective weights
-                                self.pipe.set_adapters(adapter_weights)
-                                logger.info(f"Set weights for {len(adapter_weights)} adapters: {adapter_weights}")
-                            except Exception as e:
-                                logger.warning(f"Failed to set adapter weights with dictionary: {e}")
-                                # Try alternate approach using individual adapter setting
-                                try:
-                                    for name, weight in adapter_weights.items():
-                                        self.pipe.set_adapters(name, weight)
-                                    logger.info(f"Set individual adapter weights")
-                                except Exception as e2:
-                                    logger.warning(f"Failed to set individual adapter weights: {e2}")
-                            
-                            # Free up some memory after loading all adapters
-                            import gc
-                            gc.collect()
-                            if torch.cuda.is_available():
-                                torch.cuda.empty_cache()
-                            logger.info("Cleared memory cache after loading adapters")
-                    except Exception as e:
-                        logger.warning(f"Error during adapter setup: {e}")
-                
-                # If no adapters were loaded successfully, log a warning
-                if not adapters_loaded:
-                    logger.warning("No FLUX adapters were loaded successfully. Will use base model without control.")
-                    
-                # Make sure we have canny and depth processors regardless of adapter loading
+                # Make sure we have canny processor
                 try:
                     self.canny_processor = CannyDetector()
-                    self.depth_processor = DepthPreprocessor.from_pretrained("LiheYoung/depth-anything-large-hf")
-                    logger.info("Successfully loaded control image processors for FLUX")
+                    logger.info("Successfully loaded control image processor for FLUX")
                 except Exception as e:
-                    logger.warning(f"Failed to load control image processors for FLUX: {e}")
+                    logger.warning(f"Failed to load control image processor for FLUX: {e}")
             else:
                 # Load standard Stable Diffusion model
                 base_pipe = StableDiffusionPipeline.from_pretrained(
@@ -434,8 +340,8 @@ class SatelliteAugmenter:
             logger.error(f"Error loading models: {e}")
             raise
         
-        # Load depth estimator if a depth controlnet is configured
-        if "depth" in self.controlnet_types:
+        # Load depth estimator if a depth controlnet is configured and not using FLUX
+        if "depth" in self.controlnet_types and not using_flux:
             logger.info("Loading depth estimator...")
             self.depth_estimator = pipeline("depth-estimation", model="Intel/dpt-hybrid-midas", device=self.depth_device)
         
@@ -590,41 +496,34 @@ class SatelliteAugmenter:
             using_flux = self.config.get("model_type", "").lower() == "flux"
             
             if using_flux:
-                # For FLUX models, we prepare control images differently
-                control_images = []
-                for controlnet_type in self.controlnet_types:
-                    debug_log(f"Generating {controlnet_type} control image for FLUX")
-                    control_start = time.time()
+                # For FLUX models, we only use canny
+                control_image = None
+                debug_log(f"Generating canny control image for FLUX")
+                control_start = time.time()
+                
+                try:
+                    if hasattr(self, "canny_processor") and self.canny_processor is not None:
+                        control_image = self.canny_processor(
+                            original_image,
+                            low_threshold=50,
+                            high_threshold=200,
+                            detect_resolution=1024,
+                            image_resolution=1024
+                        )
+                        debug_log(f"Generated canny control image in {time.time() - control_start:.2f}s")
+                    else:
+                        debug_log(f"Skipping canny control image - processor not available", level="WARNING")
+                        return None, False
                     
-                    try:
-                        if controlnet_type == "canny" and hasattr(self, "canny_processor") and self.canny_processor is not None:
-                            control_image = self.canny_processor(
-                                original_image,
-                                low_threshold=50,
-                                high_threshold=200,
-                                detect_resolution=1024,
-                                image_resolution=1024
-                            )
-                            control_images.append(control_image)
-                            debug_log(f"Generated canny control image in {time.time() - control_start:.2f}s")
-                        elif controlnet_type == "depth" and hasattr(self, "depth_processor") and self.depth_processor is not None:
-                            control_image = self.depth_processor(original_image)[0].convert("RGB")
-                            control_images.append(control_image)
-                            debug_log(f"Generated depth control image in {time.time() - control_start:.2f}s")
-                        else:
-                            debug_log(f"Skipping {controlnet_type} control image - processor not available", level="WARNING")
-                            continue
-                        
-                        # Save control images if configured
-                        if self.config["save_control_images"]:
-                            control_dir = os.path.join(self.config["output_dir"], "control_images")
-                            os.makedirs(control_dir, exist_ok=True)
-                            control_image.save(os.path.join(control_dir, f"{controlnet_type}_{filename}"))
-                            debug_log(f"Saved {controlnet_type} control image")
-                    except Exception as e:
-                        debug_log(f"Error generating {controlnet_type} control image: {e}", level="WARNING")
-                        debug_log(f"Will continue without this control type")
-                        continue
+                    # Save control images if configured
+                    if self.config["save_control_images"]:
+                        control_dir = os.path.join(self.config["output_dir"], "control_images")
+                        os.makedirs(control_dir, exist_ok=True)
+                        control_image.save(os.path.join(control_dir, f"canny_{filename}"))
+                        debug_log(f"Saved canny control image")
+                except Exception as e:
+                    debug_log(f"Error generating canny control image: {e}", level="WARNING")
+                    return None, False
                 
                 # Run FLUX diffusion
                 debug_log(f"Running FLUX diffusion with prompt: '{style_config['prompt']}'")
@@ -636,83 +535,34 @@ class SatelliteAugmenter:
                     # Memory optimization for FLUX inference
                     import gc
                     gc.collect()
-                    torch.cuda.empty_cache()  # Clear GPU cache before running inference
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()  # Clear GPU cache before running inference
                     
-                    # Verify adapter state if we're using controlnet
-                    if hasattr(self.pipe, "get_active_adapters") and len(self.controlnet_types) > 0:
-                        try:
-                            active_adapters = self.pipe.get_active_adapters()
-                            debug_log(f"Active FLUX adapters before inference: {active_adapters}")
-                            
-                            # Re-activate adapters if needed
-                            if not active_adapters:
-                                adapter_types = self.controlnet_types
-                                adapter_weights = {adapter_type: 0.85 for adapter_type in adapter_types}
-                                try:
-                                    self.pipe.set_adapters(adapter_weights)
-                                    debug_log(f"Re-activated adapters: {adapter_weights}")
-                                except Exception as e:
-                                    debug_log(f"Failed to re-activate adapters: {e}", level="WARNING")
-                        except Exception as e:
-                            debug_log(f"Error checking adapter state: {e}", level="WARNING")
+                    # Execute FLUX control pipeline
+                    debug_log(f"Using FLUX.1-Canny-dev model with control image")
                     
-                    # Helper function to ensure consistent inference parameters
-                    def run_flux_inference(pipeline, use_controlnet=False, control_image=None):
-                        # Common parameters for both pipeline types
-                        kwargs = {
-                            "prompt": style_config["prompt"],
-                            "height": target_size[1],
-                            "width": target_size[0],
-                            "num_inference_steps": self.config["num_inference_steps"],
-                            "guidance_scale": self.config["guidance_scale"],
-                            "max_sequence_length": self.config.get("max_sequence_length", 256),
-                            "generator": generator,
-                            "callback_on_step_end": lambda pipe, step_index, timestep, callback_kwargs: self._log_progress(
+                    with torch.inference_mode():
+                        result = self.pipe(
+                            prompt=style_config["prompt"],
+                            control_image=control_image,
+                            height=target_size[1],
+                            width=target_size[0],
+                            num_inference_steps=self.config["num_inference_steps"],
+                            guidance_scale=self.config["guidance_scale"],
+                            max_sequence_length=self.config.get("max_sequence_length", 256),
+                            generator=generator,
+                            callback_on_step_end=lambda pipe, step_index, timestep, callback_kwargs: self._log_progress(
                                 step_index,
                                 timestep,
                                 None,
                                 {"filename": filename, "style": style}
                             )
-                        }
-                        
-                        # Add negative_prompt only for regular FluxPipeline (not for FluxControlPipeline)
-                        if not use_controlnet and style_config.get("negative_prompt"):
-                            kwargs["negative_prompt"] = style_config.get("negative_prompt", "")
-                        
-                        # Add control image if using controlnet
-                        if use_controlnet and control_image is not None:
-                            kwargs["control_image"] = control_image
-                        
-                        # Run inference in inference mode for better memory efficiency
-                        with torch.inference_mode():
-                            result = pipeline(**kwargs).images[0]
-                            
-                        # Clean up memory
-                        gc.collect()
-                        torch.cuda.empty_cache()
-                        
-                        return result
+                        ).images[0]
                     
-                    # Check if we have any control images - if not, proceed without control
-                    if not control_images:
-                        debug_log(f"No valid control images could be generated for {filename} using FLUX without controlnet", level="WARNING")
-                        control_image_arg = None
-                        
-                        # Use base FLUX model without control
-                        debug_log(f"Using base FLUX model without control images")
-                        result = run_flux_inference(self.pipe_img2img, use_controlnet=False)
-                    else:
-                        control_image_arg = control_images[0]  # FLUX only supports one control image at a time
-                        
-                        try:
-                            # Run the FLUX controlnet pipeline
-                            result = run_flux_inference(self.pipe, use_controlnet=True, control_image=control_image_arg)
-                        except Exception as control_error:
-                            debug_log(f"Error with FLUX controlnet pipeline: {control_error}", level="WARNING")
-                            debug_log(f"Falling back to base FLUX model without control", level="WARNING")
-                            
-                            # Fallback to base FLUX model
-                            result = run_flux_inference(self.pipe_img2img, use_controlnet=False)
+                    # Clean up memory
+                    gc.collect()
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
                     
                 except Exception as e:
                     debug_log(f"Error during FLUX diffusion: {e}", level="ERROR")
