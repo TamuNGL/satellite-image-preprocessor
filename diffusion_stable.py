@@ -242,7 +242,7 @@ class SatelliteAugmenter:
         try:
             if using_flux:
                 # Set up device map for multi-GPU support
-                device_map = "auto" if self.config["multi_gpu"] and len(self.devices) > 1 else main_device
+                device_map = "balanced" if self.config["multi_gpu"] and len(self.devices) > 1 else main_device
                 logger.info(f"Using device_map={device_map} for FLUX model loading")
                 
                 # Load FLUX model with proper device mapping
@@ -345,7 +345,7 @@ class SatelliteAugmenter:
                     logger.info("Enabled xformers memory efficient attention")
                 
                 # Enable model CPU offloading if multiple GPUs are available
-                if len(self.devices) > 1 and hasattr(self.pipe, "enable_model_cpu_offload"):
+                if len(self.devices) > 1 and hasattr(self.pipe, "enable_model_cpu_offload") and device_map != "balanced":
                     self.pipe.enable_model_cpu_offload()
                     logger.info("Enabled model CPU offloading for multi-GPU setup")
             
@@ -566,7 +566,6 @@ class SatelliteAugmenter:
                         debug_log(f"Using base FLUX model without control images")
                         result = self.pipe_img2img(
                             prompt=style_config["prompt"],
-                            negative_prompt=style_config.get("negative_prompt", ""),
                             height=target_size[1],
                             width=target_size[0],
                             num_inference_steps=self.config["num_inference_steps"],
@@ -588,7 +587,6 @@ class SatelliteAugmenter:
                             with torch.inference_mode():  # Use inference mode to save memory
                                 result = self.pipe(
                                     prompt=style_config["prompt"],
-                                    negative_prompt=style_config.get("negative_prompt", ""),
                                     control_image=control_image_arg,
                                     height=target_size[1],
                                     width=target_size[0],
@@ -610,7 +608,6 @@ class SatelliteAugmenter:
                             # Fallback to base FLUX model
                             result = self.pipe_img2img(
                                 prompt=style_config["prompt"],
-                                negative_prompt=style_config.get("negative_prompt", ""),
                                 height=target_size[1],
                                 width=target_size[0],
                                 num_inference_steps=self.config["num_inference_steps"],
