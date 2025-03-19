@@ -1,11 +1,4 @@
 augmentation_styles:
-  autumn:
-    controlnet_conditioning_scale:
-    - 0.5
-    - 0.7
-    enabled: true
-    negative_prompt: low quality, blurry, distorted, noisy, snow, green vegetation
-    prompt: Satellite image in autumn, fall colors, photo-realistic, detailed terrain
   snow:
     controlnet_conditioning_scale:
     - 0.6
@@ -14,13 +7,13 @@ augmentation_styles:
     negative_prompt: low quality, blurry, distorted, noisy
     prompt: Satellite image covered in snow, photo-realistic, high resolution, detailed
       terrain
-base_model_id: stable-diffusion-v1-5/stable-diffusion-v1-5
+base_model_id: black-forest-labs/FLUX.1-schnell
 batch_size: 1
 controlnets:
-- adapter_name: null
-  adapter_weight: null
+- adapter_name: canny
+  adapter_weight: 0.85
   enabled: true
-  flux_model_path: null
+  flux_model_path: black-forest-labs/FLUX.1-Canny-dev-lora
   model_path: lllyasviel/sd-controlnet-canny
   parameters:
     blur_size:
@@ -29,10 +22,10 @@ controlnets:
     high_threshold: 200
     low_threshold: 100
   type: canny
-- adapter_name: null
-  adapter_weight: null
+- adapter_name: depth
+  adapter_weight: 0.85
   enabled: true
-  flux_model_path: null
+  flux_model_path: black-forest-labs/FLUX.1-Depth-dev-lora
   model_path: lllyasviel/sd-controlnet-depth
   parameters:
     lower_percentile: 5
@@ -43,14 +36,14 @@ geojson_path: data/geojson_files/xView_train_sample_cropped.geojson
 guidance_scale: 10.0
 images_dir: data/preprocessed_images
 max_sequence_length: 256
-model_type: stable-diffusion
+model_type: flux
 multi_gpu: true
 num_inference_steps: 50
 output_dir: data/augmented_images
 save_control_images: true
 seed: 42
 selected_images:
-- 80_crop_512_512.tif
+- 31_crop_0_0.tif
 strength: 0.6
 target_size:
 - 512
