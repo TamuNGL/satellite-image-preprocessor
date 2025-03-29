@@ -5,8 +5,7 @@ augmentation_styles:
     - 0.8
     enabled: true
     negative_prompt: low quality, blurry, distorted, noisy
-    prompt: Satellite image covered in snow, photo-realistic, high resolution, detailed
-      terrain
+    prompt: Satellite image in winter
 base_model_id: black-forest-labs/FLUX.1-Canny-dev
 batch_size: 1
 controlnets:
@@ -24,7 +23,7 @@ controlnets:
   type: canny
 geojson_filename: xView_train_sample_cropped.geojson
 geojson_path: data/geojson_files/xView_train_sample_cropped.geojson
-guidance_scale: 10.0
+guidance_scale: 30.0
 images_dir: data/preprocessed_images
 max_sequence_length: 256
 model_type: flux
@@ -34,7 +33,8 @@ output_dir: data/augmented_images
 save_control_images: true
 seed: 42
 selected_images:
-- 31_crop_0_0.tif
+- 295_crop_1536_1024.tif
+# - 31_crop_0_0.tif
 strength: 0.6
 target_size:
 - 512
