@@ -500,12 +500,17 @@ class SatelliteAugmenter:
                 
                 try:
                     if hasattr(self, "canny_processor") and self.canny_processor is not None:
+
+                        target_size = self.config["target_size"]
+                        detect_resolution = max(target_size + [1024])  # Use the larger dimension
+                        image_resolution = max(target_size)  # Use the larger dimension
+
                         control_image = self.canny_processor(
                             original_image,
                             low_threshold=50,
                             high_threshold=200,
-                            detect_resolution=1024,
-                            image_resolution=1024
+                            detect_resolution=detect_resolution,
+                            image_resolution=image_resolution,
                         )
                         debug_log(f"Generated canny control image in {time.time() - control_start:.2f}s")
                     else:
