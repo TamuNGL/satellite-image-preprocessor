@@ -325,9 +325,6 @@ class SatelliteAugmenter:
             
             # Enable memory optimizations
             if self.device == "cuda":
-                if hasattr(self.pipe, "enable_xformers_memory_efficient_attention"):
-                    self.pipe.enable_xformers_memory_efficient_attention()
-                    logger.info("Enabled xformers memory efficient attention")
                 
                 # Enable model CPU offloading if multiple GPUs are available
                 if len(self.devices) > 1 and hasattr(self.pipe, "enable_model_cpu_offload") and device_map != "balanced":

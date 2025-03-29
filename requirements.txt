@@ -9,7 +9,6 @@ torchvision>=0.10.0
 transformers>=4.18.0
 diffusers>=0.22.0
 accelerate>=0.1.0
-xformers
 
 # Computer vision
 opencv-python>=4.5.0
