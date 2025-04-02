@@ -7,8 +7,8 @@ import os
 from preprocessor import SatelliteImagePreprocessor, category_mapping
 from image_transformations import RandomAffineFunctional, RandomResizedCropFunctional
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, root_validator
-from typing import Optional, List, Dict, Any, Union
+from pydantic import BaseModel, Field
+from typing import Optional, List, Dict, Any
 import uvicorn
 import logging
 from torchvision import transforms
@@ -17,15 +17,11 @@ import aiofiles
 from PIL import Image
 import json
 import zipfile
-import pandas as pd
 import uuid
 import yaml
-import subprocess
-from pathlib import Path
 from datetime import datetime
 import re
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import Response
 import time
 
 DATA_DIR = "data"
