@@ -137,6 +137,10 @@ diffusion_log_messages = set()  # Track unique log messages
 diffusion_log_history = []      # Log history for UI display
 MAX_LOG_HISTORY = 1000          # Maximum number of log messages to keep
 
+# Add the stop_requested flag after the diffusion_status definition
+diffusion_status = {"status": "Idle", "progress": 0, "message": "Idle", "force": False}
+diffusion_stop_requested = False  # Track if stop was requested
+
 # Pydantic models for request bodies
 class TransformationConfig(BaseModel):
     enabled: bool = Field(False, description="Whether the transformation is enabled")
@@ -1152,9 +1156,10 @@ async def run_diffusion_task():
     """
     try:
         # Clear previous logs when starting a new run
-        global diffusion_log_messages, diffusion_log_history
+        global diffusion_log_messages, diffusion_log_history, diffusion_stop_requested
         diffusion_log_messages = set()
         diffusion_log_history = []
+        diffusion_stop_requested = False  # Reset stop flag when starting
         
         # Set up the config file first
         config_path = os.path.join("config", "diffusion_config.yaml")
@@ -1463,6 +1468,56 @@ async def run_diffusion_task():
                     logger.error(f"Diffusion: {text}")
                 else:
                     logger.info(f"Diffusion: {text}")
+
+            # Check if stop was requested
+            if diffusion_stop_requested:
+                logger.info("Stopping diffusion process as requested by user")
+                
+                # Add message to logs
+                current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                stop_message = "Stopping diffusion process as requested by user"
+                diffusion_log_messages.add(stop_message)
+                diffusion_log_history.append({
+                    "type": "info",
+                    "message": stop_message,
+                    "timestamp": current_time
+                })
+                
+                # Terminate the process
+                try:
+                    process.terminate()
+                    # Wait briefly for graceful termination
+                    try:
+                        await asyncio.wait_for(process.wait(), timeout=5.0)
+                    except asyncio.TimeoutError:
+                        logger.warning("Process did not terminate gracefully, killing it")
+                        process.kill()
+                except Exception as e:
+                    logger.error(f"Error terminating process: {e}")
+                
+                # Update status to stopped
+                diffusion_status.update({
+                    "status": "Stopped",
+                    "message": "Diffusion process stopped by user",
+                    "stopped": True
+                })
+                
+                # Reset the stop flag
+                diffusion_stop_requested = False
+                
+                return  # Exit the function
+
+        # After the process completes, add this check before the final status update
+        # Check if it was stopped by user
+        if diffusion_stop_requested:
+            diffusion_status.update({
+                "status": "Stopped",
+                "message": "Diffusion process stopped by user",
+                "stopped": True
+            })
+            diffusion_stop_requested = False  # Reset the flag
+            logger.info("Diffusion process was stopped by user")
+            return
 
         # Wait for the process to finish
         await process.wait()
@@ -1907,6 +1962,37 @@ async def get_preview_image(filename: str, source: str = Query("original"), styl
     except Exception as e:
         logger.error(f"Error serving preview image: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+# Add the stop diffusion endpoint after the run_diffusion endpoint
+@app.post("/stop-diffusion/", summary="Stop the running diffusion process")
+async def stop_diffusion():
+    """
+    Stop the currently running diffusion process.
+    """
+    global diffusion_stop_requested, diffusion_status
+    
+    # Check if a diffusion process is actually running
+    if diffusion_status["status"] != "Running":
+        return {"status": "not_running", "message": "No diffusion process is currently running"}
+    
+    # Set the stop flag
+    diffusion_stop_requested = True
+    
+    # Update status to indicate stopping
+    diffusion_status.update({
+        "message": "Stopping diffusion process...",
+        "stopping": True
+    })
+    
+    # Add to log history
+    current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    diffusion_log_history.append({
+        "type": "info",
+        "message": "User requested to stop the diffusion process",
+        "timestamp": current_time
+    })
+    
+    return {"status": "stopping", "message": "Stop request sent"}
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
