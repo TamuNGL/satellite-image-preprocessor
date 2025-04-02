@@ -250,15 +250,23 @@ class SatelliteImagePreprocessor:
             logging.info("Cropping is disabled, skipping cropping process")
             return self
 
-        logging.info("Cropping images and updating GeoDataFrame")
+        logging.info(f"Starting image cropping process with crop size {self.crop_size}")
         new_records = []
         crop_width, crop_height = self.crop_size
+        
+        # Tracking stats for debugging
+        total_possible_crops = 0
+        total_crops_created = 0
+        total_bboxes_original = 0
+        total_bboxes_new = 0
 
         # Create the directory for cropped images if it doesn't exist
         os.makedirs(self.crop_image_dir, exist_ok=True)
+        logging.info(f"Created/ensured crop image directory: {self.crop_image_dir}")
 
         # Group the dataframe by image_id
         grouped_gdf = self.gdf.groupby("image_id")
+        logging.info(f"Processing {len(grouped_gdf)} unique images for cropping")
 
         for image_id, group in grouped_gdf:
             try:
@@ -267,6 +275,17 @@ class SatelliteImagePreprocessor:
                 img_width, img_height = image.size
                 original_crs = self.image_crs
                 original_transform = self.image_transform
+                
+                # Count bounding boxes in the original image
+                total_bboxes_original += len(group)
+                
+                # Calculate how many crops this image would produce in a grid
+                num_crops_x = (img_width + crop_width - 1) // crop_width  # Ceiling division
+                num_crops_y = (img_height + crop_height - 1) // crop_height  # Ceiling division
+                total_possible_crops += num_crops_x * num_crops_y
+                image_crops_created = 0
+                
+                logging.info(f"Image {image_id} ({img_width}x{img_height}) would create {num_crops_x}x{num_crops_y}={num_crops_x * num_crops_y} crops in a grid")
 
                 for i in range(0, img_width, crop_width):
                     for j in range(0, img_height, crop_height):
@@ -278,99 +297,125 @@ class SatelliteImagePreprocessor:
                         )
                         cropped_image = image.crop(crop_box)
 
-                        crop_image_id = f"{os.path.splitext(image_id)[0]}_crop_{i}_{j}.tif"
-                        crop_image_path = os.path.join(
-                            self.crop_image_dir, crop_image_id
-                        )
-                        
-                        # Save with geospatial metadata if original had CRS
-                        if original_crs and original_transform:
-                            # Convert PIL image to numpy array
-                            img_array = np.array(cropped_image)
-                            
-                            # Update transform for the cropped portion
-                            # Calculate new geotransform based on the crop coordinates
-                            if len(img_array.shape) == 2:  # Grayscale
-                                height, width = img_array.shape
-                                img_array = img_array.reshape(height, width, 1)
-                            
-                            # Convert to bands-first format for rasterio
-                            img_array = np.transpose(img_array, (2, 0, 1))
-                            
-                            # Calculate new origin based on crop
-                            new_transform = rasterio.Affine(
-                                original_transform.a,
-                                original_transform.b,
-                                original_transform.c + original_transform.a * i,
-                                original_transform.d,
-                                original_transform.e,
-                                original_transform.f + original_transform.e * j
-                            )
-                            
-                            # Write as GeoTIFF with original CRS
-                            with rasterio.open(
-                                crop_image_path,
-                                'w',
-                                driver='GTiff',
-                                height=cropped_image.height,
-                                width=cropped_image.width,
-                                count=img_array.shape[0],
-                                dtype=img_array.dtype,
-                                crs=original_crs,
-                                transform=new_transform,
-                            ) as dst:
-                                dst.write(img_array)
-                        else:
-                            # Save as regular image if no CRS info available
-                            cropped_image.save(crop_image_path)
-
+                        # Check if this crop contains any objects
+                        any_objects_in_crop = False
                         for idx, row in group.iterrows():
-                            # ...existing code for updating bounding boxes...
                             x_min = row["xmin"]
                             y_min = row["ymin"]
                             x_max = row["xmax"]
                             y_max = row["ymax"]
-
-                            # Check if the bounding box of the object intersects with the crop box
+                            
+                            # Check if the bounding box intersects with the crop box
                             if not (
                                 x_max < crop_box[0]
                                 or x_min > crop_box[2]
                                 or y_max < crop_box[1]
                                 or y_min > crop_box[3]
                             ):
-                                new_x_min = max(x_min, crop_box[0]) - crop_box[0]
-                                new_y_min = max(y_min, crop_box[1]) - crop_box[1]
-                                new_x_max = min(x_max, crop_box[2]) - crop_box[0]
-                                new_y_max = min(y_max, crop_box[3]) - crop_box[1]
+                                any_objects_in_crop = True
+                                break
+                                
+                        # Only create crops that contain objects
+                        if any_objects_in_crop:
+                            crop_image_id = f"{os.path.splitext(image_id)[0]}_crop_{i}_{j}.tif"
+                            crop_image_path = os.path.join(
+                                self.crop_image_dir, crop_image_id
+                            )
+                            
+                            # Save with geospatial metadata if original had CRS
+                            if original_crs and original_transform:
+                                # Convert PIL image to numpy array
+                                img_array = np.array(cropped_image)
+                                
+                                # Update transform for the cropped portion
+                                # Calculate new geotransform based on the crop coordinates
+                                if len(img_array.shape) == 2:  # Grayscale
+                                    height, width = img_array.shape
+                                    img_array = img_array.reshape(height, width, 1)
+                                
+                                # Convert to bands-first format for rasterio
+                                img_array = np.transpose(img_array, (2, 0, 1))
+                                
+                                # Calculate new origin based on crop
+                                new_transform = rasterio.Affine(
+                                    original_transform.a,
+                                    original_transform.b,
+                                    original_transform.c + original_transform.a * i,
+                                    original_transform.d,
+                                    original_transform.e,
+                                    original_transform.f + original_transform.e * j
+                                )
+                                
+                                # Write as GeoTIFF with original CRS
+                                with rasterio.open(
+                                    crop_image_path,
+                                    'w',
+                                    driver='GTiff',
+                                    height=cropped_image.height,
+                                    width=cropped_image.width,
+                                    count=img_array.shape[0],
+                                    dtype=img_array.dtype,
+                                    crs=original_crs,
+                                    transform=new_transform,
+                                ) as dst:
+                                    dst.write(img_array)
+                            else:
+                                # Save as regular image if no CRS info available
+                                cropped_image.save(crop_image_path)
+                                
+                            total_crops_created += 1
+                            image_crops_created += 1
 
-                                new_bbox = {
-                                    "type": "Feature",
-                                    "properties": {
-                                        "bounds_imcoords": ",".join(
-                                            map(
-                                                str,
-                                                [
-                                                    new_x_min,
-                                                    new_y_min,
-                                                    new_x_max,
-                                                    new_y_max,
-                                                ],
-                                            )
-                                        ),
-                                        "edited_by": row.get("edited_by", ""),
-                                        "cat_id": row["cat_id"],
-                                        "class_name": row["class_name"],
-                                        "type_id": row["type_id"],
-                                        "ingest_time": row.get("ingest_time", ""),
-                                        "index_right": row.get("index_right", 0),
-                                        "image_id": crop_image_id,
-                                        "point_geom": row.get("point_geom", ""),
-                                        "feature_id": row.get("feature_id", 0),
-                                        "grid_file": row.get("grid_file", ""),
-                                    },
-                                    "geometry": row["geometry"].__geo_interface__,
-                                }
-                                new_records.append(new_bbox)
+                            # Process the bounding boxes for this crop
+                            for idx, row in group.iterrows():
+                                x_min = row["xmin"]
+                                y_min = row["ymin"]
+                                x_max = row["xmax"]
+                                y_max = row["ymax"]
+
+                                # Check if the bounding box of the object intersects with the crop box
+                                if not (
+                                    x_max < crop_box[0]
+                                    or x_min > crop_box[2]
+                                    or y_max < crop_box[1]
+                                    or y_min > crop_box[3]
+                                ):
+                                    new_x_min = max(x_min, crop_box[0]) - crop_box[0]
+                                    new_y_min = max(y_min, crop_box[1]) - crop_box[1]
+                                    new_x_max = min(x_max, crop_box[2]) - crop_box[0]
+                                    new_y_max = min(y_max, crop_box[3]) - crop_box[1]
+
+                                    new_bbox = {
+                                        "type": "Feature",
+                                        "properties": {
+                                            "bounds_imcoords": ",".join(
+                                                map(
+                                                    str,
+                                                    [
+                                                        new_x_min,
+                                                        new_y_min,
+                                                        new_x_max,
+                                                        new_y_max,
+                                                    ],
+                                                )
+                                            ),
+                                            "edited_by": row.get("edited_by", ""),
+                                            "cat_id": row["cat_id"],
+                                            "class_name": row["class_name"],
+                                            "type_id": row["type_id"],
+                                            "ingest_time": row.get("ingest_time", ""),
+                                            "index_right": row.get("index_right", 0),
+                                            "image_id": crop_image_id,
+                                            "point_geom": row.get("point_geom", ""),
+                                            "feature_id": row.get("feature_id", 0),
+                                            "grid_file": row.get("grid_file", ""),
+                                        },
+                                        "geometry": row["geometry"].__geo_interface__,
+                                    }
+                                    new_records.append(new_bbox)
+                                    total_bboxes_new += 1
+                
+                logging.info(f"Created {image_crops_created} crops for image {image_id} (out of {num_crops_x * num_crops_y} possible)")
 
             except Exception as e:
                 logging.error("Error cropping image %s: %s", image_id, e)
@@ -378,7 +423,13 @@ class SatelliteImagePreprocessor:
 
         new_gdf = gpd.GeoDataFrame.from_features(new_records)
         logging.info(
-            "Cropping and updating completed with %d new records", len(new_gdf)
+            f"Cropping summary: Created {total_crops_created} crops out of {total_possible_crops} possible (Ratio: {total_crops_created/total_possible_crops:.2f})"
+        )
+        logging.info(
+            f"Bounding boxes: Original: {total_bboxes_original}, New: {total_bboxes_new} (some objects may appear in multiple crops)"
+        )
+        logging.info(
+            f"On average, each crop contains {total_bboxes_new/total_crops_created:.2f} objects"
         )
 
         base_name, ext = os.path.splitext(self.geojson_path)
@@ -478,7 +529,11 @@ class SatelliteImagePreprocessor:
             def __getitem__(self, idx):
                 image_id = self.gdf["image_id"].unique()[idx]
                 try:
-                    image = self.load_image(image_id, self.crop_image_dir if self.enable_cropping else self.image_dir)
+                    # Log the source directory
+                    source_dir = self.crop_image_dir if self.enable_cropping else self.image_dir
+                    logging.info(f"Loading image {image_id} from {'cropped images' if self.enable_cropping else 'original images'} directory")
+                    
+                    image = self.load_image(image_id, source_dir)
                     image_id_gdf = self.gdf[self.gdf["image_id"] == image_id].copy()
                     bboxes = image_id_gdf[["xmin", "ymin", "xmax", "ymax"]].values
                     type_ids = image_id_gdf["type_id"].values
@@ -504,9 +559,11 @@ class SatelliteImagePreprocessor:
                 # Applying the same transformations to images and bounding boxes
                 for t in self.transformations.transforms:
                     if isinstance(t, transforms.Resize):
+                        logging.info(f"Applying resize transformation to image with original size {image.size} to target size {t.size}")
                         image, bboxes = resize_image_and_bboxes(image, bboxes, t.size)
                         to_pil = ToPILImage()
                         image = to_pil(image)
+                        logging.info(f"Image resized to {image.size}")
                     elif isinstance(t, transforms.RandomHorizontalFlip):
                         if np.random.rand() < t.p:
                             t.p = 1
