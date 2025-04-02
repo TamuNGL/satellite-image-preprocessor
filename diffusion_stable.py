@@ -136,31 +136,58 @@ class SatelliteAugmenter:
         
     def setup_device(self):
         """Set up the appropriate device for computation with multi-GPU support"""
-        self.devices = []
-        self.multi_gpu = self.config.get("multi_gpu", True)
-        
-        # Check for CUDA (NVIDIA) GPUs
-        if torch.cuda.is_available():
-            num_gpus = torch.cuda.device_count()
-            if num_gpus > 1 and self.multi_gpu:
-                self.devices = [f"cuda:{i}" for i in range(num_gpus)]
+        # Import the device_utils module
+        try:
+            from device_utils import get_device
+            device_str = str(get_device())
+            logger.info(f"Using device detected by device_utils: {device_str}")
+            
+            # Set the device based on what device_utils detected
+            if device_str.startswith("cuda"):
                 self.device = "cuda"
-                gpu_names = [torch.cuda.get_device_name(i) for i in range(num_gpus)]
-                logger.info(f"Multi-GPU setup enabled with {num_gpus} GPUs: {', '.join(gpu_names)}")
+                if torch.cuda.device_count() > 1 and self.config.get("multi_gpu", True):
+                    self.devices = [f"cuda:{i}" for i in range(torch.cuda.device_count())]
+                    gpu_names = [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
+                    logger.info(f"Multi-GPU setup enabled with {len(self.devices)} GPUs: {', '.join(gpu_names)}")
+                else:
+                    self.devices = ["cuda:0"]
+                    logger.info(f"Using single GPU: {torch.cuda.get_device_name(0)}")
+            elif device_str == "mps":
+                self.device = "mps"
+                self.devices = ["mps"]
+                logger.info("Using Apple MPS device")
             else:
-                self.device = "cuda"
-                self.devices = ["cuda:0"]
-                logger.info(f"Using single GPU: {torch.cuda.get_device_name(0)}")
-        # Check for MPS (Apple Silicon)
-        elif torch.backends.mps.is_available():
-            self.device = "mps"
-            self.devices = ["mps"]
-            logger.info("Using Apple MPS device")
-        # Fall back to CPU
-        else:
-            self.device = "cpu"
-            self.devices = ["cpu"]
-            logger.info("No GPU detected, using CPU")
+                self.device = "cpu"
+                self.devices = ["cpu"]
+                logger.info("Using CPU")
+        except ImportError:
+            # Fall back to original implementation if device_utils is not available
+            logger.info("device_utils module not found, using built-in device detection")
+            self.devices = []
+            self.multi_gpu = self.config.get("multi_gpu", True)
+            
+            # Check for CUDA (NVIDIA) GPUs
+            if torch.cuda.is_available():
+                num_gpus = torch.cuda.device_count()
+                if num_gpus > 1 and self.multi_gpu:
+                    self.devices = [f"cuda:{i}" for i in range(num_gpus)]
+                    self.device = "cuda"
+                    gpu_names = [torch.cuda.get_device_name(i) for i in range(num_gpus)]
+                    logger.info(f"Multi-GPU setup enabled with {num_gpus} GPUs: {', '.join(gpu_names)}")
+                else:
+                    self.device = "cuda"
+                    self.devices = ["cuda:0"]
+                    logger.info(f"Using single GPU: {torch.cuda.get_device_name(0)}")
+            # Check for MPS (Apple Silicon)
+            elif hasattr(torch, "mps") and torch.backends.mps.is_available():
+                self.device = "mps"
+                self.devices = ["mps"]
+                logger.info("Using Apple MPS device")
+            # Fall back to CPU
+            else:
+                self.device = "cpu"
+                self.devices = ["cpu"]
+                logger.info("No GPU detected, using CPU")
         
         # Depth estimator device setting
         self.depth_device = 0 if self.device in ["cuda", "mps"] else -1
