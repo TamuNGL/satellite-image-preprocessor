@@ -361,6 +361,14 @@ class TransformationProbability(BaseModel):
 def build_transformations(config: Configuration) -> Optional[transforms.Compose]:
     transform_list = []
     
+    # Resize if enabled
+    # Add resize at the beginning of the transform list so it's applied first
+    # This means resize will be applied to cropped images when both are enabled
+    if config.enable_resize:
+        transform_list.append(
+            transforms.Resize((config.resize_image_size, config.resize_image_size))
+        )
+    
     # Random Horizontal Flip
     if config.random_horizontal_flip.enabled:
         transform_list.append(
@@ -777,7 +785,19 @@ async def preprocess_images():
             processing_status["status"] = "Running"
             processing_status["progress"] = "0%"
             logger.info("Preprocessing started.")
-
+            logger.info(f"Configuration: Cropping enabled: {preprocessor.enable_cropping}, Crop size: {preprocessor.crop_size}")
+            
+            # Check if resize is enabled by looking for a Resize transformation in the transformations list
+            resize_enabled = False
+            resize_size = None
+            if preprocessor.transformations is not None and hasattr(preprocessor.transformations, 'transforms'):
+                for t in preprocessor.transformations.transforms:
+                    if isinstance(t, transforms.Resize):
+                        resize_enabled = True
+                        resize_size = t.size
+                        break
+            logger.info(f"Configuration: Resize enabled: {resize_enabled}, Resize size: {resize_size}")
+            
             # Step 1: Load dataset
             preprocessor.load_dataset()
             processing_status["progress"] = "10%"
@@ -955,11 +975,28 @@ async def get_preprocessed_images(
     page_size: int = 20,
     search: Optional[str] = None
 ):
+    """
+    Return a paginated list of preprocessed images.
+    """
     files = []
-    for filename in os.listdir(TRANSFORMED_IMAGE_DIR):
+    unique_image_ids = set()  # Track unique image IDs to avoid duplicates
+    
+    # Count all image files in the directory
+    image_files = [f for f in os.listdir(TRANSFORMED_IMAGE_DIR) 
+                  if f.lower().endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff'))]
+    
+    logger.info(f"Found {len(image_files)} preprocessed image files in {TRANSFORMED_IMAGE_DIR}")
+    
+    for filename in image_files:
         if filename.lower().endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff')):
+            # Filter by search term if provided
             if search and search.lower() not in filename.lower():
                 continue
+                
+            # Extract the base image ID to avoid counting variants of the same image
+            image_id = filename.split('preprocessed_')[-1] if 'preprocessed_' in filename else filename
+            unique_image_ids.add(image_id)
+            
             file_path = os.path.join(TRANSFORMED_IMAGE_DIR, filename)
             stat = os.stat(file_path)
             # Use jpg extension for thumbnails
@@ -972,11 +1009,19 @@ async def get_preprocessed_images(
                 "file_size": stat.st_size,
                 "file_modified_time": int(stat.st_mtime)
             })
+    
+    # Sort files by modified time (newest first)
+    files.sort(key=lambda x: x["file_modified_time"], reverse=True)
+    
     total = len(files)
+    logger.info(f"Returning {total} preprocessed images, representing {len(unique_image_ids)} unique base images")
+    
+    # Apply pagination
     start = (page - 1) * page_size
     end = start + page_size
-    files = files[start:end]
-    return {"images": files, "total": total}
+    paginated_files = files[start:end]
+    
+    return {"images": paginated_files, "total": total}
 
 @app.get("/download-all-images/", summary="Download all uploaded images")
 async def download_all_images():
