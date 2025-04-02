@@ -1,0 +1,16 @@
+services:
+  satellite-preprocessor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    environment:
+      - PYTHONUNBUFFERED=1
+      # Enable PyTorch to use MPS on Apple Silicon
+      - PYTORCH_ENABLE_MPS_FALLBACK=1
+      # Confirm CPU fallback is acceptable if no GPU is available
+      - ACCEPT_CPU_FALLBACK=1 
