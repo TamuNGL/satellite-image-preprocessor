@@ -1193,7 +1193,7 @@ async def run_diffusion(background_tasks: BackgroundTasks, params: ForceParamete
 
 async def run_diffusion_task():
     """
-    Run the diffusion_stable.py script as a subprocess.
+    Run the model_augmentation.py script as a subprocess.
     """
     try:
         # Clear previous logs when starting a new run
@@ -1210,7 +1210,7 @@ async def run_diffusion_task():
             raise FileNotFoundError(f"Configuration file not found: {config_path}")
         
         # Build the command to run the diffusion script and ensure output is not buffered
-        script_path = os.path.join(os.getcwd(), "diffusion_stable.py")
+        script_path = os.path.join(os.getcwd(), "model_augmentation.py")
         command = [
             "python", 
             "-u",  # Force unbuffered output for immediate display
