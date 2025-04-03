@@ -5,14 +5,14 @@ augmentation_styles:
     - 0.8
     enabled: true
     negative_prompt: low quality, blurry, distorted, noisy
-    prompt: Satellite image in winter
-base_model_id: black-forest-labs/FLUX.1-Canny-dev
+    prompt: Satellite image covered in snow, photo-realistic
+base_model_id: stable-diffusion-v1-5/stable-diffusion-v1-5
 batch_size: 1
 controlnets:
-- adapter_name: canny
-  adapter_weight: 0.85
+- adapter_name: null
+  adapter_weight: null
   enabled: true
-  flux_model_path: black-forest-labs/FLUX.1-Canny-dev
+  flux_model_path: null
   model_path: lllyasviel/sd-controlnet-canny
   parameters:
     blur_size:
@@ -21,21 +21,29 @@ controlnets:
     high_threshold: 200
     low_threshold: 100
   type: canny
+- adapter_name: null
+  adapter_weight: null
+  enabled: true
+  flux_model_path: null
+  model_path: lllyasviel/sd-controlnet-depth
+  parameters:
+    lower_percentile: 5
+    upper_percentile: 95
+  type: depth
 geojson_filename: xView_train_sample_cropped.geojson
 geojson_path: data/geojson_files/xView_train_sample_cropped.geojson
-guidance_scale: 30.0
+guidance_scale: 10.0
 images_dir: data/preprocessed_images
 max_sequence_length: 256
-model_type: flux
-multi_gpu: true
+model_type: stable-diffusion
+multi_gpu: false
 num_inference_steps: 50
 output_dir: data/augmented_images
-save_control_images: true
+save_control_images: false
 seed: 42
 selected_images:
-- 295_crop_1536_1024.tif
-# - 31_crop_0_0.tif
-strength: 0.6
+- 295_crop_4096_1536.tif
+strength: 0.5
 target_size:
 - 512
 - 512
