@@ -239,6 +239,7 @@ Key configuration parameters include:
 - `num_inference_steps`: Number of denoising steps
 - `controlnets`: Configuration for ControlNet models
 - `augmentation_styles`: Definitions of different augmentation styles
+- `geojson_path`: (Optional) Path to GeoJSON file for preserving geographic metadata
 
 ## Usage
 

@@ -863,6 +863,8 @@ class SatelliteAugmenter:
                 debug_log(f"Loaded GeoJSON from {geojson_path}")
             except Exception as e:
                 debug_log(f"Error loading GeoJSON: {e}", level="ERROR")
+        else:
+            debug_log("No GeoJSON file specified or file not found. Proceeding without geographic metadata.", level="INFO")
         
         # Find all image files
         images_dir = self.config["images_dir"]
@@ -940,6 +942,8 @@ class SatelliteAugmenter:
             debug_log("Updating GeoJSON with augmentation information")
             self.update_geojson(geojson_data, augmented_images)
             debug_log("GeoJSON update successful")
+        elif augmented_images:
+            debug_log("No GeoJSON data available. Augmented images will not have geographic metadata.")
         
         # Log summary
         total_augmented = sum(len(imgs) for imgs in augmented_images.values())
