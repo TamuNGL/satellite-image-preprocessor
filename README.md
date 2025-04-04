@@ -128,12 +128,12 @@ The `SatelliteAugmenter` class in `model_augmentation.py` implements:
 2. Alternatively, build and run using Docker directly:
    ```bash
    docker build -t satellite-preprocessor .
-   docker run -p 8000:8000 -v $(pwd)/data:/app/data satellite-preprocessor
+   docker run --name satellite-preprocessor -p 8000:8000 -v $(pwd)/data:/app/data satellite-preprocessor
    ```
 
 3. For GPU support with Docker:
    ```bash
-   docker run --gpus all -p 8000:8000 -v $(pwd)/data:/app/data satellite-preprocessor
+   docker run --name satellite-preprocessor --gpus all -p 8000:8000 -v $(pwd)/data:/app/data satellite-preprocessor
    ```
 
 4. Access the API at http://localhost:8000 and the API documentation at http://localhost:8000/docs
