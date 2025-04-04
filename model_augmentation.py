@@ -290,9 +290,9 @@ class SatelliteAugmenter:
         logger.info(f"Loading base model on {main_device}")
         
         try:
+            # Set up device map for multi-GPU support
+            device_map = "balanced" if self.config["multi_gpu"] and len(self.devices) > 1 else None
             if using_flux:
-                # Set up device map for multi-GPU support
-                device_map = "balanced" if self.config["multi_gpu"] and len(self.devices) > 1 else None
                 logger.info(f"Using device_map={device_map} for FLUX model loading")
                 
                 # Load FLUX model with proper device mapping - use the Canny model directly
