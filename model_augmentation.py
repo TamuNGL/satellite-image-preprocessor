@@ -86,7 +86,7 @@ DEFAULT_CONFIG = {
             "adapter_name": "canny",
             "adapter_weight": 0.85,
             "parameters": {
-                "low_threshold": 100,
+                "low_threshold": 30,
                 "high_threshold": 200,
                 "blur_size": [5, 5]
             }
@@ -423,10 +423,13 @@ class SatelliteAugmenter:
         low_threshold = params.get("low_threshold")
         high_threshold = params.get("high_threshold")
         
+        debug_log(f"Using canny parameters - low_threshold: {low_threshold}, high_threshold: {high_threshold}")
+        
         if low_threshold is None or high_threshold is None:
             median_val = np.median(image_blurred)
             low_threshold = int(max(0, 0.66 * median_val))
             high_threshold = int(min(255, 1.33 * median_val))
+            debug_log(f"No thresholds specified, using dynamic values - low: {low_threshold}, high: {high_threshold}")
         
         edges = cv2.Canny(image_blurred, threshold1=low_threshold, threshold2=high_threshold)
         # Convert edges to a 3-channel PIL image
@@ -531,11 +534,14 @@ class SatelliteAugmenter:
                         target_size = self.config["target_size"]
                         detect_resolution = max(target_size + [1024])  # Use the larger dimension
                         image_resolution = max(target_size)  # Use the larger dimension
+                        low_threshold = self.config["controlnets"][0]["parameters"].get("low_threshold", 50)
+                        high_threshold = self.config["controlnets"][0]["parameters"].get("high_threshold", 200)
+                        debug_log(f"Using canny parameters - low_threshold: {low_threshold}, high_threshold: {high_threshold}")
 
                         control_image = self.canny_processor(
                             original_image,
-                            low_threshold=50,
-                            high_threshold=200,
+                            low_threshold=low_threshold,
+                            high_threshold=high_threshold,
                             detect_resolution=detect_resolution,
                             image_resolution=image_resolution,
                         )
