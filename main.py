@@ -153,6 +153,7 @@ class Configuration(BaseModel):
     enable_resize: bool = Field(False, example=True)
     resize_image_size: int = Field(256, ge=1, example=256)
     use_normalization: bool = Field(False, example=True)
+    use_category_mapping: bool = Field(False, example=False, description="Whether to use category mapping to convert type_id to class_name")
     # Transformation configurations
     random_horizontal_flip: TransformationConfig = Field(default_factory=TransformationConfig)
     random_vertical_flip: TransformationConfig = Field(default_factory=TransformationConfig)
@@ -227,7 +228,8 @@ preprocessor = SatelliteImagePreprocessor(
     batch_size=32,
     mean=None,
     std=None,
-    use_normalization=False
+    use_normalization=False,
+    use_category_mapping=False  # Default to not using category mapping
 )
 
 
@@ -315,6 +317,8 @@ async def configure_preprocessor(config: Configuration):
             preprocessor.enable_cropping = config.enable_cropping
             preprocessor.crop_size = (config.crop_size, config.crop_size)
             preprocessor.use_normalization = config.use_normalization
+            # Store whether to use category mapping
+            preprocessor.use_category_mapping = config.use_category_mapping
 
             if config.geojson_filename:
                 geojson_path = os.path.join(GEOJSON_DIR, config.geojson_filename)
@@ -810,7 +814,7 @@ async def preprocess_images():
             # logger.info("Bounding boxes extracted.")
 
             # Step 4: Categorize objects
-            preprocessor.categorize_objects()
+            preprocessor.categorize_objects(use_mapping=preprocessor.use_category_mapping)
             processing_status["progress"] = "60%"
             # logger.info("Objects categorized.")
 

@@ -50,26 +50,39 @@ class SatelliteImagePreprocessor:
         batch_size=32,
         mean=None,
         std=None,
-        use_normalization=False
+        use_normalization=False,
+        use_category_mapping=False
     ):
         # Initialize the preprocessor with various settings and paths
+        logging.info("Initializing SatelliteImagePreprocessor")
+        
+        # Dataset attributes
         self.geojson_path = geojson_path
         self.image_dir = image_dir
-        self.crop_image_dir = crop_image_dir
-        self.category_mapping = category_mapping
-        self.transformations = transformations
-        self.crop_size = crop_size
-        self.enable_cropping = enable_cropping
-        self.save_dir = save_dir
-        self.batch_size = batch_size
-        self.mean = mean
-        self.std = std
-        self.use_normalization = use_normalization
         self.gdf = None
         self.dataset = None
         self.dataloader = None
-
-        logging.info("Initialized SatelliteImagePreprocessor")
+        self.category_mapping = category_mapping
+        self.use_category_mapping = use_category_mapping
+        
+        # Transformation attributes
+        self.transformations = transformations
+        self.mean = mean
+        self.std = std
+        self.use_normalization = use_normalization
+        
+        # Cropping attributes
+        self.enable_cropping = enable_cropping
+        self.crop_size = crop_size or (512, 512)
+        self.crop_image_dir = crop_image_dir or os.path.join(os.path.dirname(image_dir), "cropped")
+        
+        # Other attributes
+        self.batch_size = batch_size
+        self.save_dir = save_dir or os.path.join(os.path.dirname(image_dir), "transformed")
+        self.image_crs = None
+        self.image_transform = None
+        
+        logging.info("SatelliteImagePreprocessor initialized")
 
     def load_dataset(self):
         # Load the dataset from the geojson file
@@ -115,10 +128,21 @@ class SatelliteImagePreprocessor:
         logging.info("Bounding boxes extracted")
         return self
 
-    def categorize_objects(self):
+    def categorize_objects(self, use_mapping=True):
         # Categorize objects based on the category mapping
-        logging.info("Categorizing objects based on category mapping")
-        self.gdf["class_name"] = self.gdf["type_id"].map(self.category_mapping)
+        logging.info("Categorizing objects")
+        # If use_mapping is True, map type_id to class_name using category_mapping
+        # Otherwise, ensure class_name exists but don't override existing values
+        if use_mapping:
+            logging.info("Using category mapping to determine class names")
+            self.gdf["class_name"] = self.gdf["type_id"].map(self.category_mapping)
+        else:
+            logging.info("Preserving original class names")
+            # If class_name doesn't exist, create it from type_id as fallback
+            if "class_name" not in self.gdf.columns:
+                logging.info("class_name column not found, creating from type_id as fallback")
+                self.gdf["class_name"] = self.gdf["type_id"].astype(str)
+        
         logging.info("Objects categorized")
         return self
 
@@ -1044,8 +1068,8 @@ class SatelliteImagePreprocessor:
                                 "bounds_imcoords": transformed_bbox,
                                 "edited_by": row.get("edited_by", ""),
                                 "cat_id": row["cat_id"],
-                                "class_name": row["class_name"],  # Ensure class_name is included
-                                "type_id": type_id,
+                                "class_name": row["class_name"],  # Preserve original class name, don't use category mapping
+                                "type_id": row["type_id"],  # Use original type_id instead of the transformed one
                                 "ingest_time": row.get("ingest_time", ""),
                                 "index_right": row.get("index_right", 0),
                                 "image_id": "preprocessed_" + image_id,
