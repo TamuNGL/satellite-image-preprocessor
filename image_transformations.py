@@ -103,24 +103,131 @@ def adjust_bboxes(bboxes, i, j, h, w, new_size, original_size):
     
     return np.array(new_bboxes)
 
-def rotate_bboxes(bboxes, angle, size):
-    # Convert angle to radians
-    angle = -np.radians(angle)
-    # Get image center
-    cx, cy = size[0] / 2, size[1] / 2
+def rotate_bboxes(bboxes, angle, size, center=None, expand=False):
+    """
+    Rotate bounding boxes to exactly match PyTorch's F.rotate behavior.
+    
+    Args:
+        bboxes (numpy.ndarray): Array of bounding boxes in format [xmin, ymin, xmax, ymax]
+        angle (float): Rotation angle in degrees (counterclockwise)
+        size (tuple): Image size as (width, height)
+        center (tuple, optional): Center of rotation. Default is the center of the image.
+        expand (bool): Whether to expand the image to fit the rotated content.
+        
+    Returns:
+        numpy.ndarray: Rotated bounding boxes
+    """
+    # PyTorch's rotate uses counterclockwise rotation, convert to radians
+    angle_rad = -np.radians(angle)
+    
+    # Get image dimensions
+    width, height = size
+    
+    # Set center of rotation (same as PyTorch's F.rotate)
+    if center is None:
+        center = (width / 2, height / 2)
+    
+    cx, cy = center
+    
+    # Create rotation matrix (matching PyTorch's implementation)
+    rot_matrix = np.array([
+        [np.cos(angle_rad), -np.sin(angle_rad)],
+        [np.sin(angle_rad), np.cos(angle_rad)]
+    ])
+    
+    # If expand, we need to calculate new image dimensions
+    if expand:
+        # Calculate the rotated corners of the image
+        corners = np.array([
+            [0, 0],             # top-left
+            [width - 1, 0],     # top-right
+            [width - 1, height - 1],  # bottom-right
+            [0, height - 1]     # bottom-left
+        ])
+        
+        # Center at the rotation point
+        corners -= np.array([cx, cy])
+        
+        # Apply rotation
+        rotated_corners = np.dot(corners, rot_matrix.T)
+        
+        # Move back to original coordinate system
+        rotated_corners += np.array([cx, cy])
+        
+        # Find new image bounds
+        x_min = np.min(rotated_corners[:, 0])
+        y_min = np.min(rotated_corners[:, 1])
+        x_max = np.max(rotated_corners[:, 0])
+        y_max = np.max(rotated_corners[:, 1])
+        
+        # New dimensions
+        new_width = x_max - x_min + 1
+        new_height = y_max - y_min + 1
+        
+        # Offset for the top-left corner in the new image
+        offset_x = -x_min
+        offset_y = -y_min
+    else:
+        # No expansion, keep original dimensions
+        new_width, new_height = width, height
+        offset_x, offset_y = 0, 0
+    
+    # Transform bounding boxes
     new_bboxes = []
     for bbox in bboxes:
-        # Get the center of the bounding box
-        center_x = (bbox[0] + bbox[2]) / 2
-        center_y = (bbox[1] + bbox[3]) / 2
-        # Calculate the new center of the bounding box
-        new_center_x = cx + np.cos(angle) * (center_x - cx) - np.sin(angle) * (center_y - cy)
-        new_center_y = cy + np.sin(angle) * (center_x - cx) + np.cos(angle) * (center_y - cy)
-        # Calculate new corners
-        width = bbox[2] - bbox[0]
-        height = bbox[3] - bbox[1]
-        new_bbox = [new_center_x - width / 2, new_center_y - height / 2, new_center_x + width / 2, new_center_y + height / 2]
+        # Extract coordinates
+        x_min, y_min, x_max, y_max = bbox
+        
+        # Get the four corners of the bbox
+        corners = np.array([
+            [x_min, y_min],  # top-left
+            [x_max, y_min],  # top-right
+            [x_max, y_max],  # bottom-right
+            [x_min, y_max]   # bottom-left
+        ])
+        
+        # Move to center coordinate system
+        corners -= np.array([cx, cy])
+        
+        # Apply rotation
+        rotated_corners = np.dot(corners, rot_matrix.T)
+        
+        # Move back and apply offset if expanding
+        rotated_corners += np.array([cx + offset_x, cy + offset_y])
+        
+        # Calculate new axis-aligned bounding box
+        new_x_min = np.min(rotated_corners[:, 0])
+        new_y_min = np.min(rotated_corners[:, 1])
+        new_x_max = np.max(rotated_corners[:, 0])
+        new_y_max = np.max(rotated_corners[:, 1])
+        
+        # Check if the box is completely outside the image boundaries
+        if (new_x_max <= 0 or new_y_max <= 0 or 
+            new_x_min >= new_width or new_y_min >= new_height):
+            print(f"Warning: Bounding box completely outside image: {[new_x_min, new_y_min, new_x_max, new_y_max]}")
+            # Return a special value to indicate that this box should be skipped
+            # We'll use [-1, -1, -1, -1] as the indicator
+            new_bbox = [-1, -1, -1, -1]
+            new_bboxes.append(new_bbox)
+            continue
+            
+        # Clip to image boundaries
+        new_x_min = max(0, min(new_x_min, new_width - 1))
+        new_y_min = max(0, min(new_y_min, new_height - 1))
+        new_x_max = max(0, min(new_x_max, new_width - 1))
+        new_y_max = max(0, min(new_y_max, new_height - 1))
+        
+        # Check if the box is invalid after clipping (width or height <= 0)
+        if new_x_min >= new_x_max or new_y_min >= new_y_max:
+            print(f"Warning: Invalid box dimensions after clipping: {[new_x_min, new_y_min, new_x_max, new_y_max]}")
+            # Mark for removal
+            new_bbox = [-1, -1, -1, -1]
+        else:
+            # Create valid bounding box
+            new_bbox = [new_x_min, new_y_min, new_x_max, new_y_max]
+        
         new_bboxes.append(new_bbox)
+    
     return np.array(new_bboxes)
 
 def affine_bboxes(bboxes, params, size):

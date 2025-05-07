@@ -1933,10 +1933,17 @@ async def notify_completion():
     Notify the frontend that preprocessing is completed.
     """
     try:
-        # Logic to notify the frontend (e.g., via WebSocket, HTTP request, etc.)
-        # For simplicity, we just log the notification here
+        # Return a response that includes a custom header to inform frontend
+        # that preprocessing has been completed
         logger.info("Frontend notified of preprocessing completion.")
-        return {"status": "Notification sent successfully."}
+        response = JSONResponse(
+            content={"status": "Preprocessing completed successfully."},
+            headers={
+                "X-Preprocessing-Complete": "true",
+                "Access-Control-Expose-Headers": "X-Preprocessing-Complete"
+            }
+        )
+        return response
     except Exception as e:
         logger.error(f"Error notifying frontend: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to send notification: {str(e)}")
