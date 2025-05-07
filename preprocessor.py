@@ -581,17 +581,80 @@ class SatelliteImagePreprocessor:
                         else:
                             image = t(image)
                     elif isinstance(t, transforms.RandomRotation):
+                        # Don't generate a new random angle - get the exact angle that the transform would use
+                        # This ensures consistency between image and bbox rotations
                         if isinstance(t.degrees, (list, tuple)):
-                            angle = random.uniform(t.degrees[0], t.degrees[1])
+                            # Get the degree range
+                            degree_min, degree_max = t.degrees
                         else:
-                            angle = random.uniform(-t.degrees, t.degrees)
+                            # Single degree value specifies the max range (-degrees, +degrees)
+                            degree_min, degree_max = -t.degrees, t.degrees
+                            
+                        # Use the same seed for reproducibility
+                        torch_rng_state = torch.get_rng_state()
+                        np_rng_state = np.random.get_state()
+                        random_rng_state = random.getstate()
+                        
+                        # Get the exact random angle that would be used
+                        angle = float(torch.empty(1).uniform_(float(degree_min), float(degree_max)).item())
+                        
+                        # Log for debugging
+                        logging.info(f"RandomRotation degrees range: {degree_min} to {degree_max}")
+                        logging.info(f"Selected rotation angle: {angle:.2f} degrees")
+                        logging.info(f"Image size before rotation: {image.size}")
+                        
+                        # Check if we should apply the transform based on probability
                         if hasattr(t, 'p'):
-                            if np.random.rand() < t.p:
-                                image = F.rotate(image, angle)
-                                bboxes = rotate_bboxes(bboxes, angle, image.size)
+                            prob = np.random.rand()
+                            apply_transform = prob < t.p
+                            logging.info(f"Probability check: {prob:.4f} < {t.p:.4f} = {apply_transform}")
                         else:
-                            image = F.rotate(image, angle)
-                            bboxes = rotate_bboxes(bboxes, angle, image.size)
+                            apply_transform = True
+                            logging.info("Applying rotation without probability check")
+                        
+                        if apply_transform:
+                            # Get the exact same parameters the transform would use
+                            interpolation = t.interpolation
+                            expand = t.expand
+                            center = t.center
+                            fill = t.fill
+                            
+                            # Log original bounding boxes
+                            for i, bbox in enumerate(bboxes):
+                                logging.info(f"Original bbox {i}: [{bbox[0]:.1f}, {bbox[1]:.1f}, {bbox[2]:.1f}, {bbox[3]:.1f}]")
+                            
+                            # Store original image size
+                            original_size = image.size
+                            
+                            # Apply rotation with exactly the same parameters
+                            image = F.rotate(
+                                image, 
+                                angle, 
+                                interpolation=interpolation,
+                                expand=expand,
+                                center=center,
+                                fill=fill
+                            )
+                            
+                            logging.info(f"Image size after rotation: {image.size}")
+                            
+                            # Rotate bounding boxes with the exact same angle and parameters
+                            bboxes = rotate_bboxes(
+                                bboxes, 
+                                angle, 
+                                original_size, 
+                                center=center, 
+                                expand=expand
+                            )
+                            
+                            # Log transformed bounding boxes
+                            for i, bbox in enumerate(bboxes):
+                                logging.info(f"Rotated bbox {i}: [{bbox[0]:.1f}, {bbox[1]:.1f}, {bbox[2]:.1f}, {bbox[3]:.1f}]")
+                            
+                            # Restore RNG states to maintain consistency with other transforms
+                            torch.set_rng_state(torch_rng_state)
+                            np.random.set_state(np_rng_state)
+                            random.setstate(random_rng_state)
                     elif isinstance(t, RandomResizedCropFunctional):
                         if hasattr(t, 'p'):
                             if np.random.rand() < t.p:
@@ -882,21 +945,106 @@ class SatelliteImagePreprocessor:
             return
 
         num_saved = 0
+        num_skipped = 0
+        removed_reason_counts = {
+            "outside_image": 0,
+            "invalid_dimensions": 0,
+            "marked_by_transform": 0
+        }
         transformed_bboxes = []
+        
+        # Dictionary to keep track of min/max bounds for each image
+        image_dimensions = {}
+        
+        # First pass: find image dimensions
+        for idx in range(len(self.dataset)):
+            try:
+                image, _, _, image_id = self.dataset[idx]
+                # Convert to PIL and get dimensions
+                image_np = transforms.ToPILImage()(image)
+                image_dimensions[image_id] = image_np.size
+                logging.info(f"Image {image_id} dimensions: {image_np.size}")
+            except Exception as e:
+                logging.error(f"Error getting dimensions for image {idx}: {e}")
+                
+        # Second pass: process bounding boxes with correct image dimensions
         for idx in range(len(self.dataset)):
             try:
                 image, bboxes, type_ids, image_id = self.dataset[idx]
-                num_saved += 1
                 records = self.gdf[self.gdf["image_id"] == image_id]
+                
+                if image_id not in image_dimensions:
+                    logging.error(f"Missing dimensions for image {image_id}, skipping")
+                    continue
+                    
+                image_width, image_height = image_dimensions[image_id]
+                
+                logging.info(f"Processing image {image_id} with size {image_width}x{image_height}")
+                logging.info(f"Found {len(bboxes)} bboxes for {len(records)} records")
+                
+                # Check if we have mismatched counts
+                if len(bboxes) != len(records):
+                    logging.warning(f"Mismatch between records ({len(records)}) and transformed bboxes ({len(bboxes)})")
+                
+                image_boxes_saved = 0
+                image_boxes_skipped = 0
+                
                 # Iterate together over records and transformed boxes
                 for ((_, row), bbox, type_id) in zip(records.iterrows(), bboxes.numpy(), type_ids):
+                    # Access original coordinates for logging
+                    original_bbox_str = row.get("bounds_imcoords", "")
+                    
+                    # Validate bounding box is within image boundaries
+                    x_min, y_min, x_max, y_max = bbox
+                    
+                    # Log the bbox before validation
+                    logging.info(f"Original: {original_bbox_str}, Transformed before validation: {x_min:.1f},{y_min:.1f},{x_max:.1f},{y_max:.1f}")
+                    
+                    # Check for the special indicator from rotate_bboxes
+                    if x_min == -1 and y_min == -1 and x_max == -1 and y_max == -1:
+                        logging.warning(f"Bounding box marked for removal by rotate_bboxes, skipping.")
+                        num_skipped += 1
+                        image_boxes_skipped += 1
+                        removed_reason_counts["marked_by_transform"] += 1
+                        continue
+                    
+                    # Check if the bounding box is completely outside the image boundaries
+                    if (x_max <= 0 or y_max <= 0 or x_min >= image_width or y_min >= image_height):
+                        logging.warning(f"Bounding box completely outside image boundaries, skipping: {bbox} for image {image_id}")
+                        num_skipped += 1
+                        image_boxes_skipped += 1
+                        removed_reason_counts["outside_image"] += 1
+                        continue
+                    
+                    # Clip bounding box to image dimensions
+                    x_min = max(0, min(x_min, image_width - 1))
+                    y_min = max(0, min(y_min, image_height - 1))
+                    x_max = max(0, min(x_max, image_width - 1))
+                    y_max = max(0, min(y_max, image_height - 1))
+                    
+                    # Ensure box is valid (width and height > 0)
+                    if x_min >= x_max or y_min >= y_max:
+                        logging.warning(f"Invalid box dimensions after clipping: {[x_min, y_min, x_max, y_max]} for image {image_id}, skipping")
+                        num_skipped += 1
+                        image_boxes_skipped += 1
+                        removed_reason_counts["invalid_dimensions"] += 1
+                        continue
+                    
+                    # Create a valid bounding box and format as string
+                    validated_bbox = [x_min, y_min, x_max, y_max]
+                    transformed_bbox = ",".join(map(str, validated_bbox))
+                    
+                    # Log the final validated bbox
+                    logging.info(f"Validated bbox for {row.get('class_name')}: {transformed_bbox}")
+                    
                     transformed_bboxes.append(
                         {
                             "type": "Feature",
                             "properties": {
-                                "bounds_imcoords": ",".join(map(str, bbox)),
+                                "bounds_imcoords": transformed_bbox,
                                 "edited_by": row.get("edited_by", ""),
                                 "cat_id": row["cat_id"],
+                                "class_name": row["class_name"],  # Ensure class_name is included
                                 "type_id": type_id,
                                 "ingest_time": row.get("ingest_time", ""),
                                 "index_right": row.get("index_right", 0),
@@ -904,12 +1052,25 @@ class SatelliteImagePreprocessor:
                                 "point_geom": row.get("point_geom", ""),
                                 "feature_id": row.get("feature_id", 0),
                                 "grid_file": row.get("grid_file", ""),
+                                "was_transformed": True,  # Add a flag to mark transformed boxes
+                                "original_bbox": original_bbox_str  # Keep the original for reference
                             },
                             "geometry": row["geometry"].__geo_interface__,
                         }
                     )
+                    num_saved += 1
+                    image_boxes_saved += 1
+                
+                logging.info(f"Saved {image_boxes_saved} boxes and skipped {image_boxes_skipped} boxes for image {image_id}")
+                
             except Exception as e:
-                logging.error("Error saving transformed data: %s", e)
+                logging.error("Error saving transformed data for image %s: %s", image_id, e)
+                import traceback
+                logging.error(traceback.format_exc())
+
+        # Log summary information
+        logging.info(f"Saved a total of {num_saved} bounding boxes and skipped {num_skipped} bounding boxes")
+        logging.info(f"Skipped boxes breakdown: {removed_reason_counts}")
 
         transformed_gdf = gpd.GeoDataFrame.from_features(transformed_bboxes)
 
@@ -921,6 +1082,7 @@ class SatelliteImagePreprocessor:
             transformed_gdf = transformed_gdf.set_crs(self.gdf.crs)
         else:
             transformed_gdf = transformed_gdf.set_crs("urn:ogc:def:crs:OGC:1.3:CRS84")  # Default only if no CRS defined
-            
+        
+        logging.info(f"Saving {len(transformed_bboxes)} transformed bounding boxes to {transformed_geojson_path}")    
         transformed_gdf.to_file(transformed_geojson_path, driver="GeoJSON")
         logging.info("Transformed bounding boxes saved to %s", transformed_geojson_path)
