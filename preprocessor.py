@@ -589,14 +589,14 @@ class SatelliteImagePreprocessor:
                         image = to_pil(image)
                         logging.info(f"Image resized to {image.size}")
                     elif isinstance(t, transforms.RandomHorizontalFlip):
-                        if np.random.rand() < t.p:
-                            t.p = 1
-                            image = t(image)
+                        if np.random.rand() < t.p: # Single probability check
+                            image = F.hflip(image) # Apply functional flip to image
+                            # Update bboxes based on image size (unchanged by hflip)
                             bboxes[:, [0, 2]] = image.size[0] - bboxes[:, [2, 0]]
                     elif isinstance(t, transforms.RandomVerticalFlip):
-                        if np.random.rand() < t.p:
-                            t.p = 1
-                            image = t(image)
+                        if np.random.rand() < t.p: # Single probability check
+                            image = F.vflip(image) # Apply functional flip to image
+                            # Update bboxes based on image size (unchanged by vflip)
                             bboxes[:, [1, 3]] = image.size[1] - bboxes[:, [3, 1]]
                     elif isinstance(t, transforms.ColorJitter):
                         if hasattr(t, 'p'):
@@ -682,13 +682,58 @@ class SatelliteImagePreprocessor:
                     elif isinstance(t, RandomResizedCropFunctional):
                         if hasattr(t, 'p'):
                             if np.random.rand() < t.p:
+                                # Store original image size to maintain it
+                                original_size = image.size
+                                
+                                # Log original image size
+                                logging.info(f"RandomResizedCrop - original image size: {original_size}")
+                                
+                                # Get crop parameters
                                 i, j, h, w = t.get_params(image, t.scale, t.ratio)
-                                image = F.resized_crop(image, i, j, h, w, size=t.size)
-                                bboxes = adjust_bboxes(bboxes, i, j, h, w, t.size, image.size)
+                                
+                                # Calculate the aspect ratio of the crop
+                                crop_aspect = w / h
+                                
+                                # Calculate new dimensions that preserve original image size
+                                if original_size[0] > original_size[1]:  # Wider than tall
+                                    new_h = original_size[1]
+                                    new_w = int(new_h * crop_aspect)
+                                else:  # Taller than wide or square
+                                    new_w = original_size[0]
+                                    new_h = int(new_w / crop_aspect)
+                                
+                                # Ensure dimensions don't exceed original size
+                                new_size = (min(new_w, original_size[0]), min(new_h, original_size[1]))
+                                
+                                logging.info(f"RandomResizedCrop - crop params i={i}, j={j}, h={h}, w={w}")
+                                logging.info(f"RandomResizedCrop - new size: {new_size}")
+                                
+                                # Apply crop and resize to maintain original aspect ratio
+                                image = F.resized_crop(image, i, j, h, w, size=new_size)
+                                
+                                # Adjust bounding boxes
+                                bboxes = adjust_bboxes(bboxes, i, j, h, w, new_size, original_size)
                         else:
+                            # Same approach for when there's no probability
+                            original_size = image.size
                             i, j, h, w = t.get_params(image, t.scale, t.ratio)
-                            image = F.resized_crop(image, i, j, h, w, size=t.size)
-                            bboxes = adjust_bboxes(bboxes, i, j, h, w, t.size, image.size)
+                            
+                            # Calculate the aspect ratio of the crop
+                            crop_aspect = w / h
+                            
+                            # Calculate new dimensions that preserve original image size
+                            if original_size[0] > original_size[1]:  # Wider than tall
+                                new_h = original_size[1]
+                                new_w = int(new_h * crop_aspect)
+                            else:  # Taller than wide or square
+                                new_w = original_size[0]
+                                new_h = int(new_w / crop_aspect)
+                            
+                            # Ensure dimensions don't exceed original size
+                            new_size = (min(new_w, original_size[0]), min(new_h, original_size[1]))
+                            
+                            image = F.resized_crop(image, i, j, h, w, size=new_size)
+                            bboxes = adjust_bboxes(bboxes, i, j, h, w, new_size, original_size)
                     elif isinstance(t, RandomAffineFunctional):
                         if hasattr(t, 'p'):
                             if np.random.rand() < t.p:

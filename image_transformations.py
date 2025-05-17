@@ -5,22 +5,73 @@ import math  # Mathematical operations
 from torchvision.transforms import Resize
 import torch
 from PIL import Image
+import logging
 
 class RandomResizedCropFunctional:
     def __init__(self, size, scale=(0.08, 1.0), ratio=(3. / 4., 4. / 3.)):
-        self.size = size
+        """
+        Initialize the random resized crop transformation.
+        
+        Args:
+            size (tuple or int): Target size. If tuple, it's (width, height).
+                If int, the target will be a square with this size.
+            scale (tuple): Range of crop size ratio (0.08 to 1.0 means 8% to 100% of original image)
+            ratio (tuple): Range of crop aspect ratio
+        """
+        self.size = size if isinstance(size, tuple) else (size, size)
         self.scale = scale
         self.ratio = ratio
+        logging.info(f"RandomResizedCropFunctional initialized with size={self.size}, scale={scale}, ratio={ratio}")
 
     def __call__(self, img):
+        """
+        Apply the transformation.
+        
+        Args:
+            img (PIL.Image): Image to transform
+            
+        Returns:
+            PIL.Image: Transformed image and crop parameters
+        """
         i, j, h, w = self.get_params(img, self.scale, self.ratio)
-        return F.resized_crop(img, i, j, h, w, self.size), i, j, h, w
+        
+        # Calculate the aspect ratio of the crop
+        crop_aspect = w / h
+        original_size = img.size
+        
+        # Calculate new dimensions that preserve original image size
+        if original_size[0] > original_size[1]:  # Wider than tall
+            new_h = original_size[1]
+            new_w = int(new_h * crop_aspect)
+        else:  # Taller than wide or square
+            new_w = original_size[0]
+            new_h = int(new_w / crop_aspect)
+        
+        # Ensure dimensions don't exceed original size
+        new_size = (min(new_w, original_size[0]), min(new_h, original_size[1]))
+        
+        logging.info(f"RandomResizedCrop - __call__: crop params i={i}, j={j}, h={h}, w={w}")
+        logging.info(f"RandomResizedCrop - __call__: original size={original_size}, new size={new_size}")
+        
+        # Apply crop and resize
+        return F.resized_crop(img, i, j, h, w, size=new_size), i, j, h, w
 
     @staticmethod
     def get_params(img, scale, ratio):
+        """
+        Get parameters for the random resized crop.
+        
+        Args:
+            img (PIL.Image): Image to transform
+            scale (tuple): Range of crop size ratio
+            ratio (tuple): Range of crop aspect ratio
+            
+        Returns:
+            tuple: (i, j, h, w) crop parameters
+        """
         width, height = img.size
         area = height * width
-
+        
         for _ in range(10):
             target_area = random.uniform(*scale) * area
             log_ratio = (math.log(ratio[0]), math.log(ratio[1]))
@@ -32,6 +83,7 @@ class RandomResizedCropFunctional:
             if w <= width and h <= height:
                 i = random.randint(0, height - h)
                 j = random.randint(0, width - w)
+                logging.info(f"RandomResizedCrop - get_params: Found valid crop with w={w}, h={h}, aspect_ratio={aspect_ratio:.2f}")
                 return i, j, h, w
 
         # Fallback to central crop
@@ -47,6 +99,7 @@ class RandomResizedCropFunctional:
             h = height
         i = (height - h) // 2
         j = (width - w) // 2
+        logging.info(f"RandomResizedCrop - get_params: Using fallback central crop with w={w}, h={h}")
         return i, j, h, w
 
 class RandomAffineFunctional:
@@ -83,23 +136,60 @@ class RandomAffineFunctional:
 
 
 def adjust_bboxes(bboxes, i, j, h, w, new_size, original_size):
-    """ Adjust the bounding boxes according to the resized crop. """
-    # img_width, img_height = original_size
+    """ 
+    Adjust the bounding boxes according to the resized crop.
+    
+    Args:
+        bboxes (numpy.ndarray): Array of bounding boxes in format [xmin, ymin, xmax, ymax]
+        i (int): Top coordinate of crop
+        j (int): Left coordinate of crop
+        h (int): Height of crop
+        w (int): Width of crop
+        new_size (tuple): Size of the resized image (width, height)
+        original_size (tuple): Original image size before crop (width, height)
+        
+    Returns:
+        numpy.ndarray: Adjusted bounding boxes
+    """
+    # Get dimensions
     new_width, new_height = new_size
     
     # Scaling factors for resizing
     scale_x = new_width / w
     scale_y = new_height / h
     
+    logging.info(f"adjust_bboxes: crop params i={i}, j={j}, h={h}, w={w}")
+    logging.info(f"adjust_bboxes: original size={original_size}, new size={new_size}")
+    logging.info(f"adjust_bboxes: scale_x={scale_x:.4f}, scale_y={scale_y:.4f}")
+    
     new_bboxes = []
     for bbox in bboxes:
+        # Create a copy to avoid modifying the original
         new_bbox = bbox.copy()
+        
+        # Check if the bbox is completely outside the crop
+        if (new_bbox[0] >= j + w or new_bbox[2] <= j or 
+            new_bbox[1] >= i + h or new_bbox[3] <= i):
+            # Mark for removal - completely outside crop area
+            new_bboxes.append([-1, -1, -1, -1])
+            logging.info(f"Bbox {bbox} completely outside crop area, marking for removal")
+            continue
+        
         # Adjust coordinates based on crop
-        new_bbox[0] = (new_bbox[0] - j) * scale_x
-        new_bbox[1] = (new_bbox[1] - i) * scale_y
-        new_bbox[2] = (new_bbox[2] - j) * scale_x
-        new_bbox[3] = (new_bbox[3] - i) * scale_y
+        new_bbox[0] = max(0, (new_bbox[0] - j) * scale_x)  # xmin
+        new_bbox[1] = max(0, (new_bbox[1] - i) * scale_y)  # ymin
+        new_bbox[2] = min(new_width, (new_bbox[2] - j) * scale_x)  # xmax
+        new_bbox[3] = min(new_height, (new_bbox[3] - i) * scale_y)  # ymax
+        
+        # Check if the adjusted box is valid
+        if new_bbox[0] >= new_bbox[2] or new_bbox[1] >= new_bbox[3]:
+            # Mark for removal - invalid box dimensions after adjustment
+            new_bboxes.append([-1, -1, -1, -1])
+            logging.info(f"Bbox {bbox} has invalid dimensions after adjustment, marking for removal")
+            continue
+            
         new_bboxes.append(new_bbox)
+        logging.info(f"Original bbox: {bbox}, Adjusted bbox: {new_bbox}")
     
     return np.array(new_bboxes)
 

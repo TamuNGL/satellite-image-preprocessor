@@ -406,11 +406,22 @@ def build_transformations(config: Configuration) -> Optional[transforms.Compose]
     # Random Resized Crop with Probability
     if config.random_resized_crop.enabled:
         params = config.random_resized_crop.parameters or {}
-        size = (params.get("size", config.resize_image_size), params.get("size", config.resize_image_size))
+        # Note: The size parameter here is initial guidance, but actual resize will preserve original dimensions
+        # The RandomResizedCropFunctional has been modified to maintain original image aspect ratio
+        logger.info("Configuring RandomResizedCrop to preserve original image dimensions")
+        
+        # Get parameters from config
+        base_size = params.get("size", config.resize_image_size)
         scale = params.get("scale", [0.08, 1.0])
         ratio = params.get("ratio", [3/4, 4/3])
-        random_resized_crop = RandomResizedCropFunctional(size=size, scale=scale, ratio=ratio)
+        
+        # Pass size to initialize the transformation (will be adjusted in the transform)
+        random_resized_crop = RandomResizedCropFunctional(size=base_size, scale=scale, ratio=ratio)
         random_resized_crop.p = config.random_resized_crop.probability
+        
+        logger.info(f"RandomResizedCrop configured with base_size={base_size}, " +
+                   f"scale={scale}, ratio={ratio}, probability={config.random_resized_crop.probability}")
+        
         transform_list.append(random_resized_crop)
     
     # Random Affine with Probability
