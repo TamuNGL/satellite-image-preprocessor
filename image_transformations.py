@@ -25,35 +25,26 @@ class RandomResizedCropFunctional:
 
     def __call__(self, img):
         """
-        Apply the transformation.
-        
-        Args:
-            img (PIL.Image): Image to transform
-            
-        Returns:
-            PIL.Image: Transformed image and crop parameters
+        Apply the transformation: randomly crop the image and resize to preserve the
+        original image dimension on one side, adjusting by crop aspect ratio.
+        Returns the cropped & resized image and the crop parameters.
         """
+        # Get random crop parameters
         i, j, h, w = self.get_params(img, self.scale, self.ratio)
-        
-        # Calculate the aspect ratio of the crop
-        crop_aspect = w / h
-        original_size = img.size
-        
-        # Calculate new dimensions that preserve original image size
-        if original_size[0] > original_size[1]:  # Wider than tall
+        # Compute dynamic resize size preserving one dimension of original
+        original_size = img.size  # (width, height)
+        crop_aspect = float(w) / float(h)
+        # If wider than tall, match height; else match width
+        if original_size[0] > original_size[1]:  # width > height
             new_h = original_size[1]
             new_w = int(new_h * crop_aspect)
-        else:  # Taller than wide or square
+        else:
             new_w = original_size[0]
             new_h = int(new_w / crop_aspect)
-        
-        # Ensure dimensions don't exceed original size
+        # Ensure resized dims do not exceed original
         new_size = (min(new_w, original_size[0]), min(new_h, original_size[1]))
-        
-        logging.info(f"RandomResizedCrop - __call__: crop params i={i}, j={j}, h={h}, w={w}")
-        logging.info(f"RandomResizedCrop - __call__: original size={original_size}, new size={new_size}")
-        
-        # Apply crop and resize
+        logging.info(f"RandomResizedCropFunctional __call__: crop params i={i}, j={j}, h={h}, w={w}, original={original_size}, new={new_size}")
+        # Crop and resize
         return F.resized_crop(img, i, j, h, w, size=new_size), i, j, h, w
 
     @staticmethod

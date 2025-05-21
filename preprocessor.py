@@ -680,60 +680,31 @@ class SatelliteImagePreprocessor:
                             np.random.set_state(np_rng_state)
                             random.setstate(random_rng_state)
                     elif isinstance(t, RandomResizedCropFunctional):
+                        # Apply Random Resized Crop to crop and resize to configured size, updating bboxes
+                        # Backup RNG states
+                        torch_rng_state = torch.get_rng_state()
+                        np_rng_state = np.random.get_state()
+                        random_rng_state = random.getstate()
+                        # Determine whether to apply based on probability
                         if hasattr(t, 'p'):
-                            if np.random.rand() < t.p:
-                                # Store original image size to maintain it
-                                original_size = image.size
-                                
-                                # Log original image size
-                                logging.info(f"RandomResizedCrop - original image size: {original_size}")
-                                
-                                # Get crop parameters
-                                i, j, h, w = t.get_params(image, t.scale, t.ratio)
-                                
-                                # Calculate the aspect ratio of the crop
-                                crop_aspect = w / h
-                                
-                                # Calculate new dimensions that preserve original image size
-                                if original_size[0] > original_size[1]:  # Wider than tall
-                                    new_h = original_size[1]
-                                    new_w = int(new_h * crop_aspect)
-                                else:  # Taller than wide or square
-                                    new_w = original_size[0]
-                                    new_h = int(new_w / crop_aspect)
-                                
-                                # Ensure dimensions don't exceed original size
-                                new_size = (min(new_w, original_size[0]), min(new_h, original_size[1]))
-                                
-                                logging.info(f"RandomResizedCrop - crop params i={i}, j={j}, h={h}, w={w}")
-                                logging.info(f"RandomResizedCrop - new size: {new_size}")
-                                
-                                # Apply crop and resize to maintain original aspect ratio
-                                image = F.resized_crop(image, i, j, h, w, size=new_size)
-                                
-                                # Adjust bounding boxes
-                                bboxes = adjust_bboxes(bboxes, i, j, h, w, new_size, original_size)
+                            prob = np.random.rand()
+                            apply_transform = (prob < t.p)
+                            logging.info(f"RandomResizedCrop probability check: {prob:.4f} < {t.p} -> {apply_transform}")
                         else:
-                            # Same approach for when there's no probability
-                            original_size = image.size
-                            i, j, h, w = t.get_params(image, t.scale, t.ratio)
-                            
-                            # Calculate the aspect ratio of the crop
-                            crop_aspect = w / h
-                            
-                            # Calculate new dimensions that preserve original image size
-                            if original_size[0] > original_size[1]:  # Wider than tall
-                                new_h = original_size[1]
-                                new_w = int(new_h * crop_aspect)
-                            else:  # Taller than wide or square
-                                new_w = original_size[0]
-                                new_h = int(new_w / crop_aspect)
-                            
-                            # Ensure dimensions don't exceed original size
-                            new_size = (min(new_w, original_size[0]), min(new_h, original_size[1]))
-                            
-                            image = F.resized_crop(image, i, j, h, w, size=new_size)
+                            apply_transform = True
+                        if apply_transform:
+                            # Store original resolution
+                            original_size = image.size  # (width, height)
+                            # Perform crop and dynamic resize according to RandomResizedCropFunctional.__call__
+                            image, i, j, h, w = t(image)
+                            new_size = image.size  # dynamic (width, height)
+                            logging.info(f"RandomResizedCrop applied: output size={new_size}, crop params top={i}, left={j}, height={h}, width={w}")
+                            # Adjust bounding boxes to the resized output size
                             bboxes = adjust_bboxes(bboxes, i, j, h, w, new_size, original_size)
+                        # Restore RNG states
+                        torch.set_rng_state(torch_rng_state)
+                        np.random.set_state(np_rng_state)
+                        random.setstate(random_rng_state)
                     elif isinstance(t, RandomAffineFunctional):
                         if hasattr(t, 'p'):
                             if np.random.rand() < t.p:
