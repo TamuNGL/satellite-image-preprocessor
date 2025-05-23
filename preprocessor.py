@@ -706,15 +706,50 @@ class SatelliteImagePreprocessor:
                         np.random.set_state(np_rng_state)
                         random.setstate(random_rng_state)
                     elif isinstance(t, RandomAffineFunctional):
+                        # Backup RNG states for consistency
+                        torch_rng_state = torch.get_rng_state()
+                        np_rng_state = np.random.get_state()
+                        random_rng_state = random.getstate()
+                        
+                        # Determine whether to apply based on probability
                         if hasattr(t, 'p'):
-                            if np.random.rand() < t.p:
-                                params = t.get_params(image)
-                                image = F.affine(image, *params)
-                                bboxes = affine_bboxes(bboxes, params, image.size)
+                            prob = np.random.rand()
+                            apply_transform = (prob < t.p)
+                            logging.info(f"RandomAffine probability check: {prob:.4f} < {t.p} -> {apply_transform}")
                         else:
+                            apply_transform = True
+                            logging.info("Applying RandomAffine without probability check")
+                        
+                        if apply_transform:
+                            # Store original image size
+                            original_size = image.size  # (width, height)
+                            
+                            # Get transformation parameters
                             params = t.get_params(image)
+                            angle, translate, scale, shear = params
+                            
+                            logging.info(f"RandomAffine params: angle={angle:.2f}°, translate=({translate[0]:.1f}, {translate[1]:.1f}), scale={scale:.3f}, shear=({shear[0]:.2f}°, {shear[1]:.2f}°)")
+                            logging.info(f"Image size before affine: {original_size}")
+                            
+                            # Log original bounding boxes
+                            for i, bbox in enumerate(bboxes):
+                                logging.info(f"Original bbox {i}: [{bbox[0]:.1f}, {bbox[1]:.1f}, {bbox[2]:.1f}, {bbox[3]:.1f}]")
+                            
+                            # Apply affine transformation to image
                             image = F.affine(image, *params)
-                            bboxes = affine_bboxes(bboxes, params, image.size)
+                            logging.info(f"Image size after affine: {image.size}")
+                            
+                            # Apply the same transformation to bounding boxes
+                            bboxes = affine_bboxes(bboxes, params, original_size)
+                            
+                            # Log transformed bounding boxes
+                            for i, bbox in enumerate(bboxes):
+                                logging.info(f"Transformed bbox {i}: [{bbox[0]:.1f}, {bbox[1]:.1f}, {bbox[2]:.1f}, {bbox[3]:.1f}]")
+                        
+                        # Restore RNG states
+                        torch.set_rng_state(torch_rng_state)
+                        np.random.set_state(np_rng_state)
+                        random.setstate(random_rng_state)
                     elif isinstance(t, transforms.RandomGrayscale):
                         if np.random.rand() < t.p:
                             image = t(image)
