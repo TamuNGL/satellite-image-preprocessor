@@ -109,9 +109,9 @@ class RandomAffineFunctional:
         if self.translate is not None:
             max_dx = self.translate[0] * img.size[0]
             max_dy = self.translate[1] * img.size[1]
-            translations = (random.uniform(-max_dx, max_dx), random.uniform(-max_dy, max_dy))
+            translations = [random.uniform(-max_dx, max_dx), random.uniform(-max_dy, max_dy)]  # Return list
         else:
-            translations = (0, 0)
+            translations = [0.0, 0.0]  # Return list
 
         if self.scale is not None:
             scale = random.uniform(*self.scale)
@@ -119,9 +119,15 @@ class RandomAffineFunctional:
             scale = 1.0
 
         if self.shear is not None:
-            shear = (random.uniform(-self.shear, self.shear), random.uniform(-self.shear, self.shear))
+            if isinstance(self.shear, (list, tuple)) and len(self.shear) == 2:
+                # Handle tuple/list of (shear_x_range, shear_y_range)
+                shear = [random.uniform(-self.shear[0], self.shear[0]), 
+                        random.uniform(-self.shear[1], self.shear[1])]
+            else:
+                # Handle single shear value
+                shear = [random.uniform(-self.shear, self.shear), random.uniform(-self.shear, self.shear)]
         else:
-            shear = (0.0, 0.0)
+            shear = [0.0, 0.0]  # Return list
 
         return angle, translations, scale, shear
 
@@ -312,49 +318,102 @@ def rotate_bboxes(bboxes, angle, size, center=None, expand=False):
     return np.array(new_bboxes)
 
 def affine_bboxes(bboxes, params, size):
-    angle, translations, scale, shears = params
-    angle = np.radians(angle)
-    shear_x, shear_y = np.radians(shears[0]), np.radians(shears[1])
+    """
+    Apply affine transformation to bounding boxes using the exact same transformation matrix as PyTorch.
+    
+    Args:
+        bboxes (numpy.ndarray): Array of bounding boxes in format [xmin, ymin, xmax, ymax]
+        params (tuple): Affine parameters (angle, translate, scale, shear)
+        size (tuple): Image size as (width, height)
+        
+    Returns:
+        numpy.ndarray: Transformed bounding boxes
+    """
+    import math
+    
+    angle, translate, scale, shear = params
     width, height = size
     
-    # Center of the image
-    cx, cy = width / 2, height / 2
+    # Use the same center calculation as PyTorch
+    center = [width * 0.5, height * 0.5]
     
-    # Construct the transformation matrix
-    matrix = np.array([
-        [np.cos(angle), -np.sin(angle + shear_x)],
-        [np.sin(angle), np.cos(angle + shear_y)]
-    ])
+    # PyTorch's transformation matrix calculation (from _get_inverse_affine_matrix)
+    # For forward transformation (applying to bboxes), we need the non-inverted matrix
+    rot = math.radians(angle)
+    sx = math.radians(shear[0])
+    sy = math.radians(shear[1])
     
-    # Apply scale
-    matrix *= scale
+    cx, cy = center
+    tx, ty = translate
+    
+    # RotateScaleShear matrix elements (non-inverted)
+    a = math.cos(rot - sy) / math.cos(sy)
+    b = -math.cos(rot - sy) * math.tan(sx) / math.cos(sy) - math.sin(rot)
+    c = math.sin(rot - sy) / math.cos(sy)
+    d = -math.sin(rot - sy) * math.tan(sx) / math.cos(sy) + math.cos(rot)
+    
+    # Apply scale and build the forward transformation matrix
+    matrix = [a * scale, b * scale, 0.0, c * scale, d * scale, 0.0]
+    
+    # Apply inverse of center translation: RSS * C^-1
+    matrix[2] += matrix[0] * (-cx) + matrix[1] * (-cy)
+    matrix[5] += matrix[3] * (-cx) + matrix[4] * (-cy)
+    
+    # Apply translation and center: T * C * RSS * C^-1
+    matrix[2] += cx + tx
+    matrix[5] += cy + ty
+    
+    logging.info(f"Affine transformation matrix: [{matrix[0]:.4f}, {matrix[1]:.4f}, {matrix[2]:.4f}, {matrix[3]:.4f}, {matrix[4]:.4f}, {matrix[5]:.4f}]")
+    logging.info(f"Affine params: angle={angle:.2f}°, translate=({tx:.1f}, {ty:.1f}), scale={scale:.3f}, shear=({shear[0]:.2f}°, {shear[1]:.2f}°)")
     
     new_bboxes = []
     for bbox in bboxes:
-        # Calculate the center of the bounding box
-        center_x = (bbox[0] + bbox[2]) / 2
-        center_y = (bbox[1] + bbox[3]) / 2
+        # Get all four corners of the bounding box
+        x_min, y_min, x_max, y_max = bbox
+        corners = np.array([
+            [x_min, y_min],  # top-left
+            [x_max, y_min],  # top-right
+            [x_max, y_max],  # bottom-right
+            [x_min, y_max]   # bottom-left
+        ])
         
-        # Translate the bbox to the origin
-        translated_center = np.array([center_x - cx, center_y - cy])
+        # Apply affine transformation to each corner
+        # Transform: [x', y'] = [a*x + b*y + c, d*x + e*y + f]
+        transformed_corners = np.zeros_like(corners)
+        for i, (x, y) in enumerate(corners):
+            transformed_corners[i, 0] = matrix[0] * x + matrix[1] * y + matrix[2]
+            transformed_corners[i, 1] = matrix[3] * x + matrix[4] * y + matrix[5]
         
-        # Apply the transformation matrix
-        transformed_center = np.dot(matrix, translated_center)
+        # Find the axis-aligned bounding box of the transformed corners
+        new_x_min = np.min(transformed_corners[:, 0])
+        new_y_min = np.min(transformed_corners[:, 1])
+        new_x_max = np.max(transformed_corners[:, 0])
+        new_y_max = np.max(transformed_corners[:, 1])
         
-        # Translate the bbox back to its original position
-        new_center_x = transformed_center[0] + cx + translations[0]
-        new_center_y = transformed_center[1] + cy + translations[1]
+        # Check if the box is completely outside the image boundaries
+        if (new_x_max <= 0 or new_y_max <= 0 or 
+            new_x_min >= width or new_y_min >= height):
+            logging.warning(f"Bounding box completely outside image after affine transform: {[new_x_min, new_y_min, new_x_max, new_y_max]}")
+            # Mark for removal
+            new_bbox = [-1, -1, -1, -1]
+            new_bboxes.append(new_bbox)
+            continue
         
-        # Calculate new corners
-        width_bbox = bbox[2] - bbox[0]
-        height_bbox = bbox[3] - bbox[1]
+        # Clip to image boundaries
+        new_x_min = max(0, min(new_x_min, width - 1))
+        new_y_min = max(0, min(new_y_min, height - 1))
+        new_x_max = max(0, min(new_x_max, width - 1))
+        new_y_max = max(0, min(new_y_max, height - 1))
         
-        new_bbox = [
-            new_center_x - width_bbox / 2,
-            new_center_y - height_bbox / 2,
-            new_center_x + width_bbox / 2,
-            new_center_y + height_bbox / 2
-        ]
+        # Check if the box is invalid after clipping (width or height <= 0)
+        if new_x_min >= new_x_max or new_y_min >= new_y_max:
+            logging.warning(f"Invalid box dimensions after affine transform and clipping: {[new_x_min, new_y_min, new_x_max, new_y_max]}")
+            # Mark for removal
+            new_bbox = [-1, -1, -1, -1]
+        else:
+            # Create valid bounding box
+            new_bbox = [new_x_min, new_y_min, new_x_max, new_y_max]
+            logging.info(f"Original bbox: {bbox} -> Transformed bbox: {new_bbox}")
         
         new_bboxes.append(new_bbox)
     

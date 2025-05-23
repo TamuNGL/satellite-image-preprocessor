@@ -428,10 +428,15 @@ def build_transformations(config: Configuration) -> Optional[transforms.Compose]
     if config.random_affine.enabled:
         params = config.random_affine.parameters or {}
         degrees = params.get("degrees", 30)
-        translate = params.get("translate", (0.1, 0.1))
-        scale = params.get("scale", (1.0, 1.0))
-        random_affine = RandomAffineFunctional(degrees=degrees, translate=translate, scale=scale)
+        translate = params.get("translate", [0.1, 0.1])  # Use lists instead of tuples
+        scale = params.get("scale", [0.8, 1.2])  # Provide proper scale range instead of (1.0, 1.0)
+        shear = params.get("shear", [0.0, 0.0])  # Add shear parameter support
+        
+        random_affine = RandomAffineFunctional(degrees=degrees, translate=translate, scale=scale, shear=shear)
         random_affine.p = config.random_affine.probability
+        
+        logger.info(f"RandomAffine configured with degrees={degrees}, translate={translate}, scale={scale}, shear={shear}, probability={config.random_affine.probability}")
+        
         transform_list.append(random_affine)
     
     # Random Grayscale
