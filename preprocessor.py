@@ -755,9 +755,14 @@ class SatelliteImagePreprocessor:
                             image = t(image)
                     elif isinstance(t, transforms.GaussianBlur):
                         if hasattr(t, 'p'):
-                            if np.random.rand() < t.p:
+                            prob = np.random.rand()
+                            if prob < t.p:
+                                logging.info(f"Applying GaussianBlur with kernel_size={t.kernel_size}, sigma={t.sigma}, probability={prob:.3f} < {t.p}")
                                 image = t(image)
+                            else:
+                                logging.info(f"Skipping GaussianBlur (probability check failed: {prob:.3f} >= {t.p})")
                         else:
+                            logging.info(f"Applying GaussianBlur with kernel_size={t.kernel_size}, sigma={t.sigma} (no probability check)")
                             image = t(image)
 
                 return image, bboxes

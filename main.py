@@ -449,7 +449,19 @@ def build_transformations(config: Configuration) -> Optional[transforms.Compose]
     if config.gaussian_blur.enabled:
         params = config.gaussian_blur.parameters or {}
         kernel_size = params.get("kernel_size", 5)
-        sigma = params.get("sigma", 0.5)
+        sigma = params.get("sigma", 2.0)  # Increased default from 0.5 to 2.0 for more visible blur
+        
+        # Ensure kernel_size is odd (required for Gaussian blur)
+        if kernel_size % 2 == 0:
+            kernel_size += 1
+            logger.info(f"Adjusted Gaussian blur kernel_size to {kernel_size} (must be odd)")
+        
+        # Ensure minimum values for visible blur
+        kernel_size = max(3, kernel_size)  # Minimum kernel size of 3
+        sigma = max(0.5, sigma)  # Minimum sigma of 0.5
+        
+        logger.info(f"Configuring GaussianBlur with kernel_size={kernel_size}, sigma={sigma}, probability={config.gaussian_blur.probability}")
+        
         random_gaussian_blur = transforms.GaussianBlur(kernel_size=kernel_size, sigma=sigma)
         random_gaussian_blur.p = config.gaussian_blur.probability
         transform_list.append(random_gaussian_blur)
