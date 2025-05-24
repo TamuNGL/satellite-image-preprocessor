@@ -100,7 +100,7 @@ The `SatelliteAugmenter` class in `model_augmentation.py` implements:
    cd satellite-image-preprocessor
    ```
 
-2. Create and activate a virtual environment:
+2. Create and activate a virtual environment with recommended python version 3.12:
    ```bash
    python -m venv venv
    source venv/bin/activate  # Linux/Mac
