@@ -1,14 +1,14 @@
 # Satellite Image Preprocessor
 
 ## Overview
-The Satellite Image Preprocessor is a comprehensive tool designed for preparing satellite imagery for machine learning applications. It provides an end-to-end pipeline for:
+The Satellite Image Preprocessor prepares satellite imagery for machine learning. It covers:
 - Processing satellite images with various transformations
 - Extracting and adjusting bounding boxes from GeoJSON files
 - Preparing geospatial datasets for deep learning applications
 - Augmenting images using AI models (including Stable Diffusion and FLUX)
 - Providing a RESTful API for on-demand image preprocessing and augmentation
 
-This tool bridges the gap between raw satellite imagery and the structured datasets required for training object detection models.
+It turns raw satellite imagery into the structured datasets that object detection models are trained on.
 
 ## Features
 - **Data Cleaning & Bounding Box Extraction:** Automatically cleans datasets and extracts bounding boxes from GeoJSON files, maintaining spatial relationships.
